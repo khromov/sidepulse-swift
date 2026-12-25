@@ -25,7 +25,7 @@ public enum SidePulseCLI {
 
     public static func main(_ arguments: [String]) -> Int32 {
         // The hook path runs inside every agent hook: dispatch before anything else,
-        // never print, always exit 0.
+        // never print (except Antigravity's reply), always exit 0.
         if let hookArguments = hookLogArguments(arguments) {
             return HookRuntime.runFromProcess(arguments: hookArguments)
         }
@@ -35,8 +35,10 @@ public enum SidePulseCLI {
     /// Tests call this directly with a fake `env`.
     public static func run(_ arguments: [String], environment env: CLIEnvironment) -> Int32 {
         if let hookArguments = hookLogArguments(arguments) {
-            return HookRuntime.run(arguments: hookArguments, stdin: env.stdin.readAll(),
-                                   environment: env.variables, paths: env.paths)
+            let status = HookRuntime.run(arguments: hookArguments, stdin: env.stdin.readAll(),
+                                         environment: env.variables, paths: env.paths)
+            if let reply = HookRuntime.reply(arguments: hookArguments) { env.stdout.line(reply) }
+            return status
         }
 
         guard let name = arguments.first else {

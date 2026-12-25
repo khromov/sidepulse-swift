@@ -7,6 +7,9 @@ public enum ModeClassifier {
         if event.eventName == "Interrupt" { return .idleReady }
 
         switch event.eventName {
+        // Codex handles a failed call itself, so it needs no attention.
+        case "PostToolUseFailure" where event.provider == "codex":
+            return .working
         case "PostToolUseFailure", "StopFailure":
             return .blockedError
         case "PermissionRequest":
@@ -14,10 +17,20 @@ public enum ModeClassifier {
         case "Notification":
             return notificationMode(raw: raw)
         case "PreToolUse":
-            return .toolRunning
+            return isQuestionTool(provider: event.provider, toolName: event.toolName) ? .waitingForInput : .toolRunning
+        case "PostToolUse" where event.provider == "codex":
+            return queuedQuestion(event) ? .waitingForInput : .working
         case "PostToolUse":
             return toolFailed(raw: raw) ? .blockedError : .working
-        case "UserPromptSubmit", "PreCompact", "PostCompact", "SubagentStart":
+        // Claude can compact an idle session without starting a turn, which left the row on Working.
+        case "PreCompact", "PostCompact":
+            return event.provider == "claude" ? nil : .working
+        case "UserPromptSubmit", "PreInvocation", "SubagentStart", "PermissionResolved":
+            return .working
+        case "Stop" where raw["plan_review"] == .bool(true):
+            return .waitingForInput
+        // Antigravity ends a turn while its background work still runs.
+        case "Stop" where raw["fully_idle"] == .bool(false):
             return .working
         case "Stop", "SubagentStop", "SessionEnd":
             return .completed
@@ -26,6 +39,34 @@ public enum ModeClassifier {
         default:
             return nil
         }
+    }
+
+    // MARK: Questions
+
+    static func isQuestionTool(provider: String, toolName: String?) -> Bool {
+        guard let toolName else { return false }
+        switch provider {
+        case "claude": return toolName == "AskUserQuestion"
+        case "codex": return codexQuestionTools.contains(codexToolName(toolName))
+        case "antigravity": return toolName == "ask_question" || toolName == "ask_permission"
+        default: return false
+        }
+    }
+
+    private static let codexAsyncQuestionTool = "request_user_input_async"
+    private static let codexQuestionTools: Set<String> = ["request_user_input", codexAsyncQuestionTool]
+
+    /// Codex may prefix a tool with its namespace, as in `functions.request_user_input`.
+    private static func codexToolName(_ name: String) -> String {
+        name.split(separator: ".", omittingEmptySubsequences: false).last.map(String.init) ?? name
+    }
+
+    /// The async question tool returns as soon as the question is queued, not when it is answered.
+    private static func queuedQuestion(_ event: HookEvent) -> Bool {
+        guard let name = event.toolName, codexToolName(name) == codexAsyncQuestionTool else { return false }
+        let response = event.raw["tool_response"]
+        let object = response?.stringValue.flatMap { try? JSONValue.parse($0) } ?? response
+        return object?["accepted"] == .bool(true)
     }
 
     // MARK: Notifications

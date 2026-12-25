@@ -236,7 +236,7 @@ final class CLIIntegrationTests: XCTestCase {
         let row = value["statuses"]?.arrayValue?.first
         XCTAssertEqual(row?["provider"]?.stringValue, "opencode")
         XCTAssertEqual(row?["origin"]?.stringValue, "OpenCode")
-        XCTAssertEqual(value["sources"]?.arrayValue?.compactMap { $0["provider"]?.stringValue }, ["claude", "codex", "opencode"])
+        XCTAssertEqual(value["sources"]?.arrayValue?.compactMap { $0["provider"]?.stringValue }, ["claude", "codex", "opencode", "antigravity"])
     }
 
     func testOfflineStatusOverTempLogs() throws {
@@ -469,10 +469,10 @@ final class CLIIntegrationTests: XCTestCase {
         XCTAssertEqual(doctor.run(["doctor", "--json"]), 0)
         let report = try JSONValue.parse(doctor.stdout.text)
         let providers = report["providers"]?.arrayValue ?? []
-        XCTAssertEqual(providers.compactMap { $0["provider"]?.stringValue }, ["claude", "codex", "opencode"])
+        XCTAssertEqual(providers.compactMap { $0["provider"]?.stringValue }, ["claude", "codex", "opencode", "antigravity"])
         XCTAssertEqual(providers.first?["missing_events"]?.arrayValue?.count, 0)
-        XCTAssertEqual(providers.last?["missing_events"]?.arrayValue?.count, 0)
-        XCTAssertEqual(providers.last?["hook_cli_paths"], .array([.string(CLIHarness.cliPath)]))
+        XCTAssertEqual(providers[2]["missing_events"]?.arrayValue?.count, 0)
+        XCTAssertEqual(providers[2]["hook_cli_paths"], .array([.string(CLIHarness.cliPath)]))
         XCTAssertEqual(report["app"]?["running"]?.boolValue, false)
         XCTAssertEqual(report["app"]?["cli_path"]?.stringValue, CLIHarness.cliPath)
 

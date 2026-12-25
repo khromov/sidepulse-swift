@@ -18,6 +18,10 @@ enum BuiltInPrograms {
         Animation(id: "purple-tide", name: "Purple Tide", countSpecific: true),
         Animation(id: "purple-attention", name: "Purple Attention", countSpecific: false),
         Animation(id: "purple-complete", name: "Purple Complete", countSpecific: false),
+        Animation(id: "neon-idle", name: "Neon Idle", countSpecific: true),
+        Animation(id: "neon-roll", name: "Neon Roll", countSpecific: true),
+        Animation(id: "neon-attention", name: "Neon Attention", countSpecific: false),
+        Animation(id: "neon-complete", name: "Neon Complete", countSpecific: true),
         Animation(id: "night-rider", name: "Night Rider", countSpecific: true),
         Animation(id: "lid-closed", name: "Lid Closed Sweep", countSpecific: true),
     ]
@@ -117,6 +121,50 @@ enum BuiltInPrograms {
             3:#000000 75ms ease; 4:#000000 75ms ease
             #000000 1s
             """#,
+        "neon-attention.LED": #"""
+            off
+            #FF006E 1.6s pulse
+            repeat
+            """#,
+        "neon-complete-2.LED": #"""
+            brightness 160
+            #00FF9D 220ms cosine
+            0:#00FF9D 1:#00C8FF 480ms cosine
+            0:#00FF9D 1.2s none
+            """#,
+        "neon-complete-8.LED": #"""
+            brightness 160
+            3:#00FF9D 4:#00FF9D 160ms cosine; 2:#00FF9D 5:#00FF9D 160ms cosine 70ms
+            1:#00FF9D 6:#00FF9D 160ms cosine; 0:#00FF9D 7:#00FF9D 160ms cosine 70ms
+            0:#2680FF 1:#00C8FF 2:#00F0D4 3:#00FF9D 4:#00FF9D 5:#00F0D4 6:#00C8FF 7:#2680FF 480ms cosine
+            0:#2680FF 1.2s none
+            """#,
+        "neon-idle-2.LED": #"""
+            brightness 80
+            off 700ms cosine
+            0:#00E5FF 1:#0E3CC0 4.6s pulse
+            off 700ms cosine
+            0:#4818C0 1:#E000FF 4.6s pulse
+            repeat
+            """#,
+        "neon-idle-8.LED": #"""
+            brightness 80
+            off 700ms cosine
+            1:#280066 2:#0E3CC0 3:#00E5FF 4:#00E5FF 5:#0E3CC0 6:#280066 4.6s pulse
+            off 700ms cosine
+            1:#003472 2:#4818C0 3:#E000FF 4:#E000FF 5:#4818C0 6:#003472 4.6s pulse
+            repeat
+            """#,
+        "neon-roll-2.LED": #"""
+            off 320ms cosine
+            0:#00F5FF 760ms pulse 0ms; 1:#FF00CC 760ms pulse 260ms
+            repeat
+            """#,
+        "neon-roll-8.LED": #"""
+            off 320ms cosine
+            0:#00F5FF 760ms pulse 0ms; 1:#00C2FF 760ms pulse 95ms; 2:#2680FF 760ms pulse 190ms; 3:#5B42FF 760ms pulse 285ms; 4:#9B1CFF 760ms pulse 380ms; 5:#D400FF 760ms pulse 475ms; 6:#FF00CC 760ms pulse 570ms; 7:#FF1A8C 760ms pulse 665ms
+            repeat
+            """#,
         "night-rider-2.LED": #"""
             off
             0:#FF1200 360ms pulse;1:#FF1200 360ms pulse 90ms
@@ -184,6 +232,16 @@ enum BuiltInPrograms {
             .blockedError: "ember-attention",
             .completed: "ember-complete",
             .unknown: "ember-idle",
+        ]),
+        AnimationProfile(id: "profile:neon", name: "Neon", animations: [
+            .idleReady: "neon-idle",
+            .working: "neon-roll",
+            .toolRunning: "neon-roll",
+            .waitingForInput: "neon-attention",
+            .longTaskProgress: "neon-roll",
+            .blockedError: "neon-attention",
+            .completed: "neon-complete",
+            .unknown: "neon-idle",
         ]),
         AnimationProfile(id: "profile:purple", name: "Purple", animations: [
             .idleReady: "purple-idle",

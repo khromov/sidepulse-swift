@@ -119,15 +119,16 @@ public enum OpenCodePluginInstaller {
         return #"""
         // Managed by SidePulse: `sidepulse install opencode` rewrites this file and `sidepulse uninstall opencode` deletes it.
         \#(marker)
-        import { spawn } from "node:child_process"
+        import { spawn, spawnSync } from "node:child_process"
 
         \#(cliLinePrefix)\#(cli)
         const ORIGIN = { agent_origin: "OpenCode", agent_origin_kind: "opencode", agent_origin_source: "plugin", agent_origin_confidence: "explicit" }
         // OpenCode loads this module once per project directory and every copy sees every event, so state is per process;
         // the key changes with the state's shape because a copy of an older version can still be loaded.
-        const S = (globalThis.__sidepulseOpenCode2 ??= { seen: new Set(), sessions: new Map(), tools: new Map(), queue: [], running: false })
+        const S = (globalThis.__sidepulseOpenCode3 ??= { seen: new Set(), sessions: new Map(), tools: new Map(), queue: [], running: undefined })
         // A full queue sheds tool records first, since a lost Stop or PermissionRequest would leave a row stuck.
         const SHEDDABLE = new Set(["PreToolUse", "PostToolUse"])
+        const HOOK = ["hook-log", "--provider", "opencode"]
 
         function bounded(collection, max) {
           for (const key of collection.keys()) { if (collection.size <= max) break; collection.delete(key) }
@@ -147,7 +148,8 @@ public enum OpenCodePluginInstaller {
 
         function next() {
           const item = S.queue.shift()
-          if (!(S.running = item !== undefined)) return
+          S.running = item && { payload: item.payload }
+          if (!item) return
           let done = false, child
           const finish = () => { if (!done) { done = true; clearTimeout(timer); next() } }
           // A hung CLI dies with its process group before the next one starts, so none pile up or write out of order.
@@ -157,12 +159,26 @@ public enum OpenCodePluginInstaller {
           }, 2000)
           timer.unref?.()
           try {
-            child = spawn(CLI, ["hook-log", "--provider", "opencode"], { detached: true, stdio: ["pipe", "ignore", "ignore"] })
+            S.running.child = child = spawn(CLI, HOOK, { detached: true, stdio: ["pipe", "ignore", "ignore"] })
             child.on("error", finish).on("exit", finish).unref()
             child.stdin.on("error", () => {})
             child.stdin.end(item.payload)
           } catch { finish() }
         }
+
+        // `opencode run` exits right after its last event, which would lose the records still queued then.
+        function flush() {
+          const { payload, child } = S.running ?? {}
+          // The running CLI may not have its record yet; killing it first keeps it from writing after the ones sent here.
+          try { if (child) process.kill(-child.pid, "SIGKILL") } catch {}
+          const deadline = Date.now() + 5000
+          for (const input of [payload, ...S.queue.splice(0).map((item) => item.payload)]) {
+            const timeout = deadline - Date.now()
+            if (input === undefined || timeout <= 0) continue
+            try { spawnSync(CLI, HOOK, { input, timeout, stdio: ["pipe", "ignore", "ignore"] }) } catch {}
+          }
+        }
+        if (!S.exiting) { S.exiting = true; process.once("exit", flush) }
 
         function pause(ms, signal) {
           return new Promise((resolve) => {
@@ -175,7 +191,7 @@ public enum OpenCodePluginInstaller {
 
         // Re-inserting keeps the map in least-recently-used order, so the bound drops idle sessions first.
         function session(id) {
-          const s = S.sessions.get(id) ?? { text: [] }
+          const s = S.sessions.get(id) ?? { text: [], waiting: new Set() }
           S.sessions.delete(id)
           S.sessions.set(id, s)
           bounded(S.sessions, 500)
@@ -195,6 +211,11 @@ public enum OpenCodePluginInstaller {
           return { tool_name: t.name, ...(t.command === undefined ? {} : { tool_input: { command: t.command } }) }
         }
 
+        // The row leaves Ask only once none of the session's prompts is open.
+        function answered(id, s, prompt) {
+          if (s.waiting.delete(prompt) && !s.waiting.size) send(base(id, "PermissionResolved"))
+        }
+
         // Streaming events such as session.text.delta arrive per token and have no handler, so they cost nothing.
         const on = {
           __proto__: null,
@@ -211,6 +232,7 @@ public enum OpenCodePluginInstaller {
           "session.execution.started"(d, id, s) {
             send({ ...base(id, s.parent ? "SubagentStart" : "UserPromptSubmit"), prompt: s.prompt })
             Object.assign(s, { busy: true, prompt: undefined, text: [], message: undefined })
+            s.waiting.clear()
           },
           "session.text.ended"(d, id, s) {
             if (s.message !== d.assistantMessageID) Object.assign(s, { message: d.assistantMessageID, text: [] })
@@ -236,11 +258,19 @@ public enum OpenCodePluginInstaller {
             send({ ...base(id, "PostToolUseFailure"), ...tool(d.id), error: cut(d.error?.message, 1000) })
             S.tools.delete(d.id)
           },
-          "permission.asked"(d, id) {
+          "permission.asked"(d, id, s) {
+            s.waiting.add(d.id)
             send({ ...base(id, "PermissionRequest"), ...tool(d.source?.id), message: cut(`OpenCode needs permission: ${d.action} ${(d.resources ?? []).join(", ")}`, 4000) })
           },
-          "form.created"(d, id) {
+          "form.created"(d, id, s) {
+            s.waiting.add(d.form.id)
             send({ ...base(id, "PermissionRequest"), ...tool(d.form.metadata?.tool?.id), message: cut(`OpenCode is asking: ${d.form.fields?.[0]?.description ?? d.form.title}`, 4000) })
+          },
+          "permission.replied"(d, id, s) { answered(id, s, d.requestID) },
+          "form.replied"(d, id, s) { answered(id, s, d.id) },
+          "form.cancelled"(d, id, s) { answered(id, s, d.id) },
+          "session.renamed"(d, id, s) {
+            if (!s.parent && d.title) send({ ...base(id, "SessionRenamed"), session_title: cut(d.title, 1000) })
           },
           "session.compaction.started"(d, id) {
             send(base(id, "PreCompact"))
@@ -251,18 +281,25 @@ public enum OpenCodePluginInstaller {
           "session.execution.succeeded"(d, id, s) {
             send({ ...base(id, s.parent ? "SubagentStop" : "Stop"), last_assistant_message: s.text.filter(Boolean).join("\n\n").slice(-1000000) })
             Object.assign(s, { busy: false, text: [], message: undefined })
+            s.waiting.clear()
           },
           "session.execution.failed"(d, id, s) {
             s.busy = false
+            s.waiting.clear()
             send({ ...base(id, "StopFailure"), error: cut(d.error?.type, 1000), error_details: cut(d.error?.message, 1000) })
           },
           "session.execution.interrupted"(d, id, s) {
+            // The run that replaced it reports its own state.
+            if (d.reason === "superseded") return
             s.busy = false
+            s.waiting.clear()
             send({ ...base(id, "Interrupt"), reason: d.reason })
           },
           // Deleting an old session from OpenCode's list must not show it as a finished session.
           "session.deleted"(d, id, s, known) {
             if (known && !s.parent) send(base(id, "SessionEnd"))
+            // A deleted subagent can never answer the prompts it left open.
+            else if (s.waiting.size) send(base(id, "SubagentStop"))
             S.sessions.delete(id)
           },
         }

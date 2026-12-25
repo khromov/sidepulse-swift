@@ -755,7 +755,7 @@ final class FirmwareInfoTests: XCTestCase {
 
     func testParsesBothModels() {
         XCTAssertEqual(FirmwareInfo(statusText: Self.dotStatus),
-                       FirmwareInfo(model: .dot, version: "1.0.4", serial: "SPD-000248"))
+                       FirmwareInfo(model: .dot, version: "1.0.4", serial: "SPD-000248"), "no app_git, so not a known build")
         XCTAssertEqual(FirmwareInfo(statusText: Data("release_version 1.1.0\r\nfirmware_version 77\r\nserial  SP-9 \r\n".utf8)),
                        FirmwareInfo(model: .pro, version: "1.1.0", serial: "SP-9"))
     }
@@ -771,6 +771,61 @@ final class FirmwareInfoTests: XCTestCase {
         for text in ["", "hello\n", "app_build x\n", "release_version 1.0.5\napp_version 1.0.5\n", "app_version\n"] {
             XCTAssertNil(FirmwareInfo(statusText: Data(text.utf8)), text)
         }
+    }
+
+    // MARK: Dot hardware revision
+
+    private static func status(_ extra: String) -> Data { Data("app_version 1.1.20\nserial SPD-000006\n\(extra)".utf8) }
+
+    func testRevisionFromStatusOrAKnownBuild() {
+        let known = "app_version 1.1.14\napp_git 1e20afc0965f\napp_build 2026-09-30T17:27:03Z\n"
+        for (text, revision) in [
+            (known, 2), (known + "board_revision 2\n", 2), (known + "board_revision 5\n", nil),
+            (known.replacingOccurrences(of: "1.1.14", with: "1.1.15"), nil),
+            ("app_version 1.2.0\nboard_rev 5\n", 5), ("app_version 1.2.0\nboard_revision five\n", nil),
+            ("app_version 1.2.0\nboard_revision\n", nil), ("app_version 1.2.0\nboard_rev 5\nboard_revision 5\n", nil),
+            ("app_version 1.1.14\n", nil), ("release_version 1.1.0\nboard_revision 5\n", nil),
+        ] as [(String, Int?)] {
+            XCTAssertEqual(FirmwareInfo(statusText: Data(text.utf8))?.boardRevision, revision, text)
+        }
+    }
+
+    func testRevisionOverUSBMustBeTheSameDot() throws {
+        let device = try makeTempDirectory(self)
+        func revision(_ usb: DotUSB.Info?, _ extra: String = "") throws -> Int? {
+            try Self.status(extra).write(to: device.appendingPathComponent("STATUS.TXT"))
+            return try FirmwareInfo.read(volume: device, askUSB: { _ in usb }).boardRevision
+        }
+        let usb = DotUSB.Info(version: "1.1.20", serial: "SPD-000006", boardRevision: 5, storageActive: true)
+        XCTAssertEqual(try revision(usb), 5)
+        XCTAssertNil(try revision(nil))
+        XCTAssertEqual(try revision(usb, "board_revision 5\n"), 5)
+        XCTAssertNil(try revision(usb, "board_revision 2\n"), "the sources disagree")
+        for change in [{ $0.serial = "SPD-000007" }, { $0.version = "1.1.19" }, { $0.storageActive = false }]
+            as [(inout DotUSB.Info) -> Void] {
+            var other = usb
+            change(&other)
+            XCTAssertNil(try revision(other, "board_revision 5\n"))
+        }
+        try Self.status("board_revision 5\n").write(to: device.appendingPathComponent("STATUS.TXT"))
+        XCTAssertNil(try FirmwareInfo.read(volume: device, askUSB: { _ in throw DotUSB.InvalidReply() }).boardRevision)
+        try Data("release_version 1.1.18\n".utf8).write(to: device.appendingPathComponent("STATUS.TXT"))
+        XCTAssertNil(try FirmwareInfo.read(volume: device, askUSB: { _ in XCTFail("asked a Pro"); return nil }).boardRevision)
+    }
+
+    func testDecodesTheUSBReply() throws {
+        var reply = Array("SPI1".utf8) + [1, 2, 2, 3] + [6, 0, 0, 0] + Array("1.1.15".utf8)
+        reply += [UInt8](repeating: 0, count: 48 - reply.count)
+        XCTAssertEqual(try DotUSB.decode(reply), DotUSB.Info(version: "1.1.15", serial: "SPD-000006", boardRevision: 2, storageActive: true))
+        var unassigned = reply
+        unassigned[8] = 0
+        XCTAssertEqual(try DotUSB.decode(unassigned).serial, "unassigned")
+        for (offset, value) in [(0, 0), (4, 2), (5, 9), (6, 9), (7, 8), (7, 16), (12, 0xff), (12, 0), (43, 1), (44, 1)] as [(Int, UInt8)] {
+            var bad = reply
+            bad[offset] = value
+            XCTAssertThrowsError(try DotUSB.decode(bad), "\(offset)")
+        }
+        XCTAssertThrowsError(try DotUSB.decode(Array(reply.dropLast())))
     }
 
     func testReadNamesTheFileItCouldNotUse() throws {

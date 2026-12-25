@@ -11,3 +11,16 @@ public enum SDEjectGuardRule {
     public static let dissentMessage = "SidePulse Pro Eject Prevention: keeping SD card attached"
     public static let mountRetryInterval: TimeInterval = 5
 }
+
+/// macOS's disk daemon; a client's callbacks die with it and are not restored when launchd restarts it.
+public enum DiskArbitrationDaemon {
+    public static let pidFile = "/var/run/diskarbitrationd.pid"
+
+    /// Nil while no live daemon has written the file, as during a restart.
+    public static func pid(file: String = pidFile) -> pid_t? {
+        guard let text = FileUtil.readText(URL(fileURLWithPath: file)),
+              let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0,
+              kill(pid, 0) == 0 || errno == EPERM else { return nil }
+        return pid
+    }
+}

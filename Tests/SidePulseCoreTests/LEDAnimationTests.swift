@@ -39,6 +39,10 @@ final class LEDAnimationLibraryTests: XCTestCase {
         ("purple-tide", "Purple Tide", true),
         ("purple-attention", "Purple Attention", false),
         ("purple-complete", "Purple Complete", false),
+        ("neon-idle", "Neon Idle", true),
+        ("neon-roll", "Neon Roll", true),
+        ("neon-attention", "Neon Attention", false),
+        ("neon-complete", "Neon Complete", true),
         ("night-rider", "Night Rider", true),
         ("lid-closed", "Lid Closed Sweep", true),
         ("solid-red", "Solid Red", false),
@@ -65,7 +69,7 @@ final class LEDAnimationLibraryTests: XCTestCase {
             for count in [2, 8] { reachable.insert(AnimationLibrary.fileName(for: animation, ledCount: count)) }
         }
         XCTAssertEqual(reachable, Set(BuiltInPrograms.files.keys).union(ExtraPrograms.files.keys))
-        XCTAssertEqual(BuiltInPrograms.files.count, 29)
+        XCTAssertEqual(BuiltInPrograms.files.count, 36)
         XCTAssertTrue(Set(BuiltInPrograms.files.keys).isDisjoint(with: ExtraPrograms.files.keys))
     }
 
@@ -210,8 +214,8 @@ final class LEDAnimationLibraryTests: XCTestCase {
 
 final class LEDProfileTests: XCTestCase {
     func testBuiltInProfiles() throws {
-        XCTAssertEqual(AnimationProfiles.builtIn.map(\.id), ["profile:signal", "profile:cyan", "profile:ember", "profile:purple"])
-        XCTAssertEqual(AnimationProfiles.builtIn.map(\.name), ["Signal", "Cyan", "Ember", "Purple"])
+        XCTAssertEqual(AnimationProfiles.builtIn.map(\.id), ["profile:signal", "profile:cyan", "profile:ember", "profile:neon", "profile:purple"])
+        XCTAssertEqual(AnimationProfiles.builtIn.map(\.name), ["Signal", "Cyan", "Ember", "Neon", "Purple"])
         for profile in AnimationProfiles.builtIn {
             XCTAssertEqual(Set(profile.animations.keys), Set(AgentMode.allCases), profile.id)
             for id in profile.animations.values { XCTAssertNotNil(AnimationLibrary.animation(id: id), id) }
@@ -239,6 +243,12 @@ final class LEDProfileTests: XCTestCase {
             .idleReady: "purple-idle", .working: "purple-tide", .toolRunning: "purple-tide",
             .waitingForInput: "purple-attention", .longTaskProgress: "purple-tide",
             .blockedError: "purple-attention", .completed: "purple-complete", .unknown: "purple-idle",
+        ])
+        let neon = try XCTUnwrap(AnimationProfiles.profile(id: "profile:neon"))
+        XCTAssertEqual(neon.animations, [
+            .idleReady: "neon-idle", .working: "neon-roll", .toolRunning: "neon-roll",
+            .waitingForInput: "neon-attention", .longTaskProgress: "neon-roll",
+            .blockedError: "neon-attention", .completed: "neon-complete", .unknown: "neon-idle",
         ])
         let signal = try XCTUnwrap(AnimationProfiles.profile(id: "profile:signal"))
         XCTAssertEqual(signal.animations, [
@@ -285,6 +295,17 @@ final class LEDProfileTests: XCTestCase {
 }
 
 final class LEDProgramTests: XCTestCase {
+    /// Neon sets its own brightness, which the device's scales instead of replacing.
+    func testDeviceBrightnessScalesAProgramsOwn() throws {
+        XCTAssertEqual(try LedProgram.program(animationID: "neon-complete", ledCount: 2, brightness: 255),
+                       "brightness 160\n#00FF9D 220ms cosine\n0:#00FF9D 1:#00C8FF 480ms cosine\n0:#00FF9D 1.2s none")
+        let dimmed = try LedProgram.program(animationID: "neon-idle", ledCount: 8, brightness: 128)
+        XCTAssertTrue(dimmed.hasPrefix("brightness 40\noff 700ms cosine\n"), dimmed)
+        XCTAssertEqual(dimmed.components(separatedBy: "brightness").count, 2)
+        XCTAssertEqual(LedProgram.applyBrightness("BRIGHTNESS 999\noff", 127), "brightness 127\noff")
+        XCTAssertEqual(LedProgram.applyBrightness("off", 0), "brightness 0\noff")
+    }
+
     func testNormalizeBrightnessRoundsHalfToEven() {
         let vectors: [(Double?, Int)] = [
             (nil, 255), (127.5, 128), (128.5, 128), (0.5, 0), (1.5, 2), (2.5, 2), (254.5, 254),
@@ -320,9 +341,10 @@ final class LEDProgramTests: XCTestCase {
         }
     }
 
-    func testNoBuiltInProgramSetsItsOwnBrightness() {
+    func testOnlyNeonSetsItsOwnBrightness() {
         for (name, program) in BuiltInPrograms.files.merging(ExtraPrograms.files, uniquingKeysWith: { first, _ in first }) {
-            XCTAssertFalse(program.lowercased().contains("brightness"), name)
+            let own = name.hasPrefix("neon-idle") || name.hasPrefix("neon-complete")
+            XCTAssertEqual(program.lowercased().contains("brightness"), own, name)
         }
     }
 

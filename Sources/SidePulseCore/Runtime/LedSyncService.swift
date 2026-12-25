@@ -22,6 +22,8 @@ public final class LedSyncService: @unchecked Sendable {
     private let log: @Sendable (String) -> Void
     private let keepalive: KeepaliveReader
     private let clock: @Sendable () -> TimeInterval
+    /// Wall-clock time, for Dark Hours.
+    private let now: @Sendable () -> Date
     private let discover: @Sendable ([URL]?) -> [DeviceCandidate]
     private let writeFile: FileWriter
     private let readFirmware: @Sendable (URL) throws -> FirmwareInfo
@@ -63,6 +65,8 @@ public final class LedSyncService: @unchecked Sendable {
         /// Set while the LEDs are off for sleep, and new for each sleep so a late write of an old one is skipped.
         var sleepToken: Int?
         var sleeps = 0
+        /// Devices taking a firmware image, by the time their LED writes may resume.
+        var holds: [String: TimeInterval] = [:]
     }
 
     /// Read once per mounted card, which `signature` tells apart.
@@ -78,6 +82,8 @@ public final class LedSyncService: @unchecked Sendable {
     private var controllers: [String: AgentLedController] = [:]
     private var lastDisplay: [String: LedDisplay] = [:]
     private var lastWritten: [String: String] = [:]
+    private var wasDark = false
+    static let darkAnimationID = "immediate-off"
 
     public convenience init(settings: @escaping @Sendable () -> SidePulseSettings,
                             roots: [URL]? = nil,
@@ -92,6 +98,7 @@ public final class LedSyncService: @unchecked Sendable {
          log: @escaping @Sendable (String) -> Void,
          keepalive: KeepaliveReader,
          clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         now: @escaping @Sendable () -> Date = { Date() },
          discover: @escaping @Sendable ([URL]?) -> [DeviceCandidate] = { DeviceDiscovery.discover(roots: $0) },
          writeFile: @escaping FileWriter = LedSyncService.fileWriter,
          readFirmware: @escaping @Sendable (URL) throws -> FirmwareInfo = { try FirmwareInfo.read(volume: $0) },
@@ -102,6 +109,7 @@ public final class LedSyncService: @unchecked Sendable {
         self.log = log
         self.keepalive = keepalive
         self.clock = clock
+        self.now = now
         self.discover = discover
         self.writeFile = writeFile
         self.readFirmware = readFirmware
@@ -292,6 +300,30 @@ public final class LedSyncService: @unchecked Sendable {
         return "\(device.target.path)|\(identity)"
     }
 
+    // MARK: Firmware updates
+
+    /// Keeps LED writes and keepalive reads off a device while it takes a firmware image. Returns false if a write
+    /// already under way did not finish in time.
+    public func hold(deviceID: String) -> Bool {
+        shared.withLock { $0.holds[deviceID] = .infinity }
+        return waitForWrites(deviceID: deviceID, timeout: 5)
+    }
+
+    /// `delay` leaves the device time to apply the image and restart.
+    public func releaseHold(deviceID: String, after delay: TimeInterval) {
+        shared.withLock { $0.holds[deviceID] = clock() + delay }
+    }
+
+    private func isHeld(_ id: String) -> Bool {
+        let now = clock()
+        return shared.withLock { state in
+            guard let until = state.holds[id] else { return false }
+            if now < until { return true }
+            state.holds[id] = nil
+            return false
+        }
+    }
+
     // MARK: Syncing
 
     /// Coalesced without ever dropping the latest mode, which the Python version could.
@@ -322,6 +354,10 @@ public final class LedSyncService: @unchecked Sendable {
     public func preview(animationID: String, seconds: TimeInterval = 3) {
         guard AnimationLibrary.animation(id: animationID) != nil else {
             log("leds: preview skipped, unknown animation \(animationID)")
+            return
+        }
+        guard !settingsProvider().darkHours.isActive(at: now()) else {
+            log("leds: preview skipped during Dark Hours")
             return
         }
         let duration = seconds.isFinite ? min(max(0, seconds), 600) : 3
@@ -477,7 +513,12 @@ public final class LedSyncService: @unchecked Sendable {
         lastWritten = lastWritten.filter { ids.contains($0.key) }
 
         let settings = settingsProvider()
-        let animationID = settings.animationID(for: mode)
+        let dark = settings.darkHours.isDark(for: mode, at: now())
+        if dark != wasDark {
+            log("leds: Dark Hours \(dark ? "turned the LEDs off" : "let the LEDs back on")")
+            wasDark = dark
+        }
+        let animationID = dark ? Self.darkAnimationID : settings.animationID(for: mode)
         var results: [String: LedSyncResult] = [:]
         for device in devices {
             let display = settings.display(forDevice: device.id)
@@ -489,6 +530,7 @@ public final class LedSyncService: @unchecked Sendable {
                 record(error: nil, for: device)
                 continue
             }
+            guard !isHeld(device.id) else { continue }
             shared.withLock { $0.clearErrors[device.id] = nil }
             let controller = controller(for: device)
             controller.brightness = settings.brightness(forDevice: device.id)
@@ -614,7 +656,8 @@ public final class LedSyncService: @unchecked Sendable {
                 // `waitForWrites` is either seen here or waited for there.
                 group.enter()
                 entered = true
-                return isCurrent(generation) && settingsProvider().display(forDevice: device.id) == display && wanted()
+                return isCurrent(generation) && !isHeld(device.id)
+                    && settingsProvider().display(forDevice: device.id) == display && wanted()
             }
             if written { lastWritten[device.id] = program }
             return written
@@ -636,7 +679,7 @@ public final class LedSyncService: @unchecked Sendable {
 
     private func pokeKeepalive(devices: [DeviceCandidate], now: Date, generation: Int) {
         // Only the MacBook SD reader powers down an idle card: Dots (USB) are skipped.
-        let targets = devices.filter { $0.ledCount == 8 }.map(\.target)
+        let targets = devices.filter { $0.ledCount == 8 && !isHeld($0.id) }.map(\.target)
         guard !dryRun, !targets.isEmpty, isCurrent(generation) else { return }
         keepalive.poke(targets: targets, now: now)
         let error = keepalive.lastError

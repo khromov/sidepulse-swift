@@ -30,6 +30,7 @@ public struct LatestStore: Sendable {
 public struct LogRecovery: Sendable {
     public var statuses: [AgentStatus]
     var pendingPermissions: [String: Set<String>]
+    var internalSessions: [String: Date] = [:]
 }
 
 public enum LogScanner {
@@ -78,7 +79,8 @@ public enum LogScanner {
         let statuses = engine.statuses.values.sorted {
             $0.updatedAt != $1.updatedAt ? $0.updatedAt > $1.updatedAt : $0.agentID < $1.agentID
         }
-        return LogRecovery(statuses: statuses, pendingPermissions: engine.pendingPermissions)
+        return LogRecovery(statuses: statuses, pendingPermissions: engine.pendingPermissions,
+                           internalSessions: engine.knownInternalSessions)
     }
 
     /// A provider's sources (oldest first, like `defaultSources`) share one window read
@@ -115,7 +117,7 @@ public enum LogScanner {
     /// its current one, which is always listed so callers can report it missing.
     public static func defaultSources(paths: SidePulsePaths) -> [SourceInfo] {
         var sources: [SourceInfo] = []
-        for provider in ["codex", "claude", "opencode"] {
+        for provider in ["codex", "claude", "opencode", "antigravity"] {
             let current = paths.logFile(for: provider)
             let rotated = current.appendingPathExtension("1")
             if FileManager.default.fileExists(atPath: rotated.path) {

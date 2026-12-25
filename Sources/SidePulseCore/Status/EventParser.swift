@@ -6,6 +6,7 @@ public enum EventParser {
         "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
         "PreCompact", "PostCompact", "SubagentStart", "SubagentStop", "Stop", "Interrupt",
         "PostToolUseFailure", "Notification", "SessionEnd", "StopFailure",
+        "PreInvocation", "PermissionResolved", "SessionRenamed",
     ]
 
     private static let knownEventsByLowercase = Dictionary(uniqueKeysWithValues: knownEvents.map { ($0.lowercased(), $0) })

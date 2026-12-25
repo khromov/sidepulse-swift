@@ -6,6 +6,7 @@ import SidePulseCore
 final class SettingsModel: ObservableObject {
     @Published private(set) var settings: SidePulseSettings
     @Published private(set) var devices: [DeviceInfo] = []
+    @Published private(set) var firmwareUpdates: [String: FirmwareUpdateState] = [:]
     @Published private(set) var hooks: [HookState] = []
     @Published private(set) var launchAtLogin = false
     @Published private(set) var keepAwakeActive = false
@@ -35,6 +36,7 @@ final class SettingsModel: ObservableObject {
     func reload(includeHooks: Bool) {
         assignIfChanged(\.settings, runtime.settings)
         assignIfChanged(\.devices, runtime.deviceInfos())
+        assignIfChanged(\.firmwareUpdates, services.firmware.states)
         assignIfChanged(\.keepAwakeActive, runtime.keepAwakeActive)
         assignIfChanged(\.launchAtLogin, services.launchAtLoginEnabled)
         assignIfChanged(\.updates, services.updater?.preferences)
@@ -74,7 +76,16 @@ final class SettingsModel: ObservableObject {
     }
 
     var canPreview: Bool {
+        previewsAvailable && !settings.darkHours.isActive(at: Date())
+    }
+
+    private var previewsAvailable: Bool {
         devices.contains { $0.connected && $0.display == .agent }
+    }
+
+    var previewHelp: String {
+        guard previewsAvailable else { return "Connect a device in Agent Status mode to preview." }
+        return canPreview ? "Play this animation on connected devices for 3 seconds." : DarkHoursPresentation.previewsPaused
     }
 
     func preview(_ row: AnimationStateRow) {
@@ -107,6 +118,10 @@ final class SettingsModel: ObservableObject {
     func remove(_ device: DeviceInfo) {
         devices.removeAll { $0.id == device.id }
         runtime.removeDevice(id: device.id)
+    }
+
+    func upgradeFirmware(of device: DeviceInfo) {
+        services.firmware.confirmAndInstall(deviceID: device.id)
     }
 
     private func modifyDevice(_ id: String, _ body: (inout DeviceInfo) -> Void) {

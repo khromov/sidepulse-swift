@@ -1,22 +1,24 @@
 import Foundation
 import SidePulseCore
+import SidePulseFirmware
 
 enum FirmwareCommand: CLICommand {
     static let actions = ["version", "upgrade"]
 
     static let spec = CommandSpec(
         name: "firmware",
-        synopsis: "version|upgrade [--device PATH] [--json] [--version VERSION | --file ZIP] [--dry-run]",
+        synopsis: "version|upgrade [--device PATH] [--json] [--version VERSION | --file ZIP] [--all] [--dry-run]",
         summary: "Show or upgrade the firmware of a SidePulse device",
         details: "'version' prints each connected device's model and firmware. 'upgrade' installs the latest\n"
             + "firmware published for the device's model on GitHub (or --version / --file), after verifying the\n"
-            + "package; it refuses other models and older versions.",
+            + "package; it refuses other models, other Dot hardware revisions and older versions.",
         positionals: PositionalSpec(name: "action", choices: actions),
         options: [
             OptionSpec("device", value: "PATH", help: "device volume (default: auto-discover)"),
             OptionSpec("json", help: "version: print the devices as JSON"),
             OptionSpec("version", value: "VERSION", help: "upgrade: install this release, such as 1.1.0"),
             OptionSpec("file", value: "ZIP", help: "upgrade: install a downloaded sidepulse-MODEL-VERSION-ota.zip"),
+            OptionSpec("all", help: "upgrade: upgrade every connected device"),
             OptionSpec("dry-run", help: "upgrade: download and verify the package without writing it"),
         ]
     )
@@ -30,7 +32,7 @@ enum FirmwareCommand: CLICommand {
         guard let action = arguments.positionals.first else {
             throw UsageError("the following arguments are required: action")
         }
-        let upgradeOnly = ["version", "file", "dry-run"].filter { arguments.has($0) || arguments.value($0) != nil }
+        let upgradeOnly = ["version", "file", "all", "dry-run"].filter { arguments.has($0) || arguments.value($0) != nil }
         if action == "version" {
             if let option = upgradeOnly.first { throw UsageError("--\(option) can only be combined with upgrade") }
             return try printVersions(arguments, env)
@@ -39,6 +41,9 @@ enum FirmwareCommand: CLICommand {
         if arguments.value("version") != nil, arguments.value("file") != nil {
             throw UsageError("argument --file: not allowed with argument --version")
         }
+        if arguments.has("all"), arguments.value("device") != nil {
+            throw UsageError("argument --all: not allowed with argument --device")
+        }
         return try upgrade(arguments, env)
     }
 
@@ -46,64 +51,67 @@ enum FirmwareCommand: CLICommand {
         let devices = try findDevices(arguments.value("device"), env)
         if arguments.has("json") {
             let rows = devices.map { device -> JSONValue in
-                .object([
+                var row: JSONObject = [
                     "model": .string(device.info.model.productName),
                     "version": .string(device.info.version),
                     "serial": .string(device.info.serial),
                     "device": .string(device.root.path),
-                ])
+                ]
+                if device.info.model == .dot { row["board_revision"] = device.info.boardRevision.map { JSONValue($0) } ?? .null }
+                return .object(row)
             }
             env.stdout.line(JSONValue.array(rows).serialized(pretty: true))
         } else {
             for device in devices {
-                env.stdout.line("\(device.info.model.productName): \(device.info.version)  "
+                env.stdout.line("\(FirmwareTarget(device.info).name): \(device.info.version)  "
                     + "(\(device.root.path), serial \(device.info.serial))")
             }
         }
         return ExitCode.ok
     }
 
+    /// With `--all`, one device's failure never stops the others.
     static func upgrade(_ arguments: ParsedArguments, _ env: CLIEnvironment) throws -> Int32 {
         let devices = try findDevices(arguments.value("device"), env)
-        guard devices.count == 1, let device = devices.first else {
-            throw CommandFailure(message: "Multiple SidePulse devices found. Select one with --device:\n"
-                + devices.map { "  \($0.root.path)" }.joined(separator: "\n"))
+        guard devices.count == 1 || arguments.has("all") else {
+            throw CommandFailure(message: "Multiple SidePulse devices found. Select one with --device or upgrade all with --all:\n"
+                + devices.map { "  \($0.root.path) (\(FirmwareTarget($0.info).name))" }.joined(separator: "\n"))
         }
-        let name = device.info.model.productName
-        env.stdout.line("\(name): firmware \(device.info.version) (\(device.root.path))")
+        var packages: [FirmwareTarget: FirmwarePackage] = [:]
+        var failed = false
+        for device in devices {
+            do {
+                try upgrade(device, packages: &packages, arguments, env)
+            } catch where devices.count > 1 {
+                env.stderr.line("sidepulse firmware: \(device.root.path): \(ErrorText.describe(error))")
+                failed = true
+            }
+        }
+        return failed ? ExitCode.failure : ExitCode.ok
+    }
 
+    private static func upgrade(_ device: Device, packages: inout [FirmwareTarget: FirmwarePackage],
+                                _ arguments: ParsedArguments, _ env: CLIEnvironment) throws {
+        let target = FirmwareTarget(device.info)
+        env.stdout.line("\(target.name): firmware \(device.info.version) (\(device.root.path))")
         let file = arguments.value("file").map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-        let package = try FirmwareReleases(download: env.download)
-            .loadPackage(model: device.info.model, version: arguments.value("version"), file: file)
-        guard package.model == device.info.model else {
-            throw FirmwareError("This ZIP is for \(package.model.productName), but the device is \(name).")
-        }
-        let installed = try? FirmwareVersion.key(device.info.version)
-        let offered = try FirmwareVersion.key(package.version)
-        if installed == offered {
-            env.stdout.line("\(name) is already on firmware \(package.version).")
-            return ExitCode.ok
-        }
-        if let installed, offered.lexicographicallyPrecedes(installed) {
-            throw FirmwareError("Firmware \(package.version) is older than installed version \(device.info.version); "
-                + "downgrade refused.")
+        let package = try packages[target] ?? FirmwareReleases(download: env.download)
+            .loadPackage(target: target, version: arguments.value("version"), file: file)
+        packages[target] = package
+        guard try package.isUpgrade(from: device.info.version) else {
+            env.stdout.line("\(target.name) is already on firmware \(package.version).")
+            return
         }
         if arguments.has("dry-run") {
-            env.stdout.line("Would upgrade \(name) from \(device.info.version) to \(package.version). "
+            env.stdout.line("Would upgrade \(target.name) from \(device.info.version) to \(package.version). "
                 + "Package verified; no files written.")
-            return ExitCode.ok
-        }
-
-        // The download can take a while; a different card in the same slot must not get this image.
-        guard try FirmwareInfo.read(volume: device.root) == device.info else {
-            throw FirmwareError("The connected device changed. Run the upgrade again.")
+            return
         }
         env.stdout.line("Sending firmware \(package.version). Keep the device connected.")
-        try FirmwareWriter.write(package.payload, toVolume: device.root)
+        try package.transfer(to: device.root, expecting: device.info)
         env.stdout.line("Firmware \(package.version) transferred. Leave the device connected for at least 10 seconds "
             + "while it applies the update and restarts, then run `sidepulse firmware version` to confirm the "
             + "installation. If its drive does not come back, reconnect it.")
-        return ExitCode.ok
     }
 
     /// Discovered volumes whose STATUS.TXT names no SidePulse model are skipped; an explicit `--device` is not.

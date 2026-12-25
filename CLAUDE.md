@@ -2,10 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-SidePulse (Swift) is a `sidepulse` CLI plus a macOS menu-bar app. Together they show Claude Code, Codex and OpenCode agent status on SidePulse LED devices: the Pro has 8 LEDs and the Dot has 2. Both devices are FAT volumes, and the LEDs are driven by writing a small DSL to `LEDS.LED`. The project is a lightweight port of the Python project at `../sidepulse`. Where behavior is unclear, the Python sources in `../sidepulse/src/sidepulse/` are the ground truth.
+SidePulse (Swift) is a `sidepulse` CLI plus a macOS menu-bar app. Together they show Claude Code, Codex, OpenCode and Antigravity agent status on SidePulse LED devices: the Pro has 8 LEDs and the Dot has 2. Both devices are FAT volumes, and the LEDs are driven by writing a small DSL to `LEDS.LED`. The project is a lightweight port of the Python project at `../sidepulse`. Where behavior is unclear, the Python sources in `../sidepulse/src/sidepulse/` are the ground truth.
 
 - `README.md` documents user-visible behavior in detail: CLI flags, exact messages, status rules and paths.
-- `docs/ARCHITECTURE.md` has the process diagram, the module map, paths and conventions.
+- `docs/ARCHITECTURE.md` has the process diagram, the module map, paths and conventions. Its **Upstream sync** section names the Python commit this port was last compared with; update it whenever you port upstream changes.
 
 Read the relevant section before you change behavior, and keep both files in sync with the code.
 
@@ -37,7 +37,8 @@ The following tests only run when you opt in with an environment variable. The R
 
 Targets (`Package.swift`):
 
-- **`SidePulseCore`**: Foundation, Darwin, IOKit and Synchronization only, and it **must never import AppKit or SwiftUI**. Shared state goes behind a `Mutex` rather than an `NSLock`. Every agent hook runs the CLI on every tool call, so the hook path must launch fast.
+- **`SidePulseCore`**: Foundation, Darwin, IOKit, SQLite3 (which Foundation already loads) and Synchronization only, and it **must never import AppKit or SwiftUI**. Shared state goes behind a `Mutex` rather than an `NSLock`. Every agent hook runs the CLI on every tool call, so the hook path must launch fast.
+- **`SidePulseFirmware`**: finds, verifies and installs device firmware, for the CLI and the app. A Dot's board revisions need different images, so nothing is sent to a Dot whose revision is unknown.
 - **`SidePulseCLI`**: a library holding all the commands, so tests can call it directly. The `sidepulse` executable is a one-line wrapper around `SidePulseCLI.main`.
 - **`SidePulseApp`**: the AppKit/SwiftUI menu-bar app. `scripts/build-app.sh` bundles it as `Contents/MacOS/SidePulse`. The CLI goes into `Contents/Helpers/sidepulse` because the default case-insensitive APFS would treat `MacOS/sidepulse` and `MacOS/SidePulse` as the same file. `Sparkle.framework` goes into `Contents/Frameworks`, and `AppUpdater.swift` is the only file that imports it.
 
@@ -63,9 +64,9 @@ Key design points that span several files:
 
 ## Invariants and conventions
 
-- **Hook path.** `hook-log` never writes to stdout and always exits 0. `SidePulseCLI.main` dispatches it before anything else.
-- **Tests and real config.** Tests must never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/Library/LaunchAgents` or the data directory. Use a temp dir with `SidePulsePaths(environment: [...], home: tmp)` and `SIDEPULSE_HOME`.
-- **Config and state writes.** Use `FileUtil.atomicWrite`. It writes to the real file behind a symlink (`realpath`, or one hop for a dangling link), so dotfile links survive, and it refuses to touch read-only files. Writes to third-party configs (Claude settings.json, Codex config.toml) back up the old file as `<file>.bak.<stamp>` when they change it, keeping the newest 3. The OpenCode plugin is SidePulse's own file: install backs up a changed older copy and uninstall deletes it.
+- **Hook path.** `hook-log` always exits 0 and never writes to stdout, except for the JSON reply Antigravity requires. That reply must never be `auto_approve`, which skips the user's permission prompts. `SidePulseCLI.main` dispatches it before anything else.
+- **Tests and real config.** Tests must never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/Library/LaunchAgents` or the data directory. Use a temp dir with `SidePulsePaths(environment: [...], home: tmp)` and `SIDEPULSE_HOME`.
+- **Config and state writes.** Use `FileUtil.atomicWrite`. It writes to the real file behind a symlink (`realpath`, or one hop for a dangling link), so dotfile links survive, and it refuses to touch read-only files. Writes to third-party configs (Claude settings.json, Codex config.toml, Antigravity hooks.json) back up the old file as `<file>.bak.<stamp>` when they change it, keeping the newest 3. The OpenCode plugin is SidePulse's own file: install backs up a changed older copy and uninstall deletes it.
 - **`LEDS.LED` writes.** This file is the exception: it is written in place by `LedWriter`, and only truncated after the caller re-checks that it still wants the write. The re-check matters because `open()` can block on the macOS removable-volume permission prompt.
 - **Finding SidePulse hooks.** Identify our hooks, current and Python-era, only by command markers (`HookCommand.isSidePulseCommand`), never by log paths. The OpenCode plugin is ours only with the exact `OpenCodePluginInstaller.marker` line; never replace or delete any other `sidepulse.js`.
 - **Stable hook command.** Hook commands point at the stable `~/.local/bin/sidepulse` link. Codex trust hashes bind to the exact command string, so changing the command format invalidates trust.
@@ -74,7 +75,7 @@ Key design points that span several files:
 - **Version.** The version string lives in `SidePulseConstants.version` (`Support/Paths.swift`). `build-app.sh` reads it from there with sed.
 - **Updates.** Only `build-app.sh --distribution` keeps `SUFeedURL`, so builds from source never update themselves into a release. Installed apps trust only the `SUPublicEDKey` in `Resources/Info.plist` (its private half is in the release Mac's keychain) and read the feed from `releases/latest/download/appcast.xml`. Changing either strands every installed copy. The Updates section of `docs/ARCHITECTURE.md` has the details.
 - **Escapes.** Prefer `\u{…}` escapes to literal invisible characters in Swift sources.
-- **Scope.** The Out of scope list in `docs/ARCHITECTURE.md` is deliberate: Cursor/Grok/Junie, iPhone push, relay, history charts and so on. Ask before re-adding any of it.
+- **Scope.** The Out of scope list in `docs/ARCHITECTURE.md` is deliberate: Cursor/Grok/Junie/T3 Code/Herdr, OSC 7501, `sidepulse storage`, iPhone push, relay, history charts and so on. Ask before re-adding any of it.
 - **Signing and permissions.** An ad-hoc signed rebuild changes the code hash. macOS then asks for removable-volume access again, and LED writes block until someone answers the prompt. Signing with `--sign`/`SIDEPULSE_CODESIGN_IDENTITY` avoids this.
 
 ## Comments

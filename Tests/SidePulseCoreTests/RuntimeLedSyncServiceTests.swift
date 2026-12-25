@@ -45,14 +45,66 @@ final class RuntimeLedSyncServiceTests: XCTestCase {
 
     private func makeService(dryRun: Bool = false, keepalive: KeepaliveReader = KeepaliveReader(),
                              clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                             now: @escaping @Sendable () -> Date = { Date() },
                              writer: @escaping LedSyncService.FileWriter = LedSyncService.fileWriter,
                              readFirmware: @escaping @Sendable (URL) throws -> FirmwareInfo = { try FirmwareInfo.read(volume: $0) },
                              stallNotice: TimeInterval = 2) -> LedSyncService {
         let box = self.box!
         let logs = self.logs!
         return LedSyncService(settings: { box.value }, roots: [world.mounts], dryRun: dryRun,
-                              log: { logs.append($0) }, keepalive: keepalive, clock: clock, writeFile: writer,
+                              log: { logs.append($0) }, keepalive: keepalive, clock: clock, now: now, writeFile: writer,
                               readFirmware: readFirmware, stallNotice: stallNotice)
+    }
+
+    // MARK: Dark Hours
+
+    func testDarkHoursTurnAgentDevicesOffAndBackOn() {
+        world.addDevice("PulseDot")
+        world.addDevice("SidePulsePro", content: "mine")
+        let time = Mutex(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 22, hour: 5))!)
+        box.update {
+            $0.darkHours.enabled = true
+            $0.darkHours.allowWaiting = true
+            $0.setDisplay(.manual, forDevice: self.world.deviceID("SidePulsePro"))
+            $0.setBrightness(128, forDevice: self.world.deviceID("PulseDot"))
+        }
+        let service = makeService(now: { time.withLock { $0 } })
+        service.pollDevices()
+        service.syncNow(mode: .working)
+        XCTAssertEqual(world.program("PulseDot"), "brightness 128\noff")
+        XCTAssertEqual(world.program("SidePulsePro"), "mine", "a Manual device is never touched")
+        service.syncNow(mode: .waitingForInput)
+        XCTAssertEqual(world.program("PulseDot"), RuntimePrograms.expected(.waitingForInput, ledCount: 2, brightness: 128))
+        service.syncNow(mode: .blockedError)
+        XCTAssertEqual(world.program("PulseDot"), "brightness 128\noff")
+
+        service.preview(animationID: "kitt", seconds: 0.05)
+        XCTAssertFalse(service.isPreviewing)
+        time.withLock { $0.addTimeInterval(2 * 3600) }
+        service.syncNow(mode: .blockedError)
+        XCTAssertEqual(world.program("PulseDot"), RuntimePrograms.expected(.blockedError, ledCount: 2, brightness: 128))
+    }
+
+    // MARK: Firmware updates
+
+    func testAHeldDeviceGetsNoWritesUntilItHasRestarted() {
+        world.addDevice("PulseDot")
+        world.addDevice("SidePulsePro")
+        let uptime = Mutex(100.0)
+        let service = makeService(clock: { uptime.withLock { $0 } })
+        service.pollDevices()
+        service.syncNow(mode: .working)
+        XCTAssertTrue(service.hold(deviceID: world.deviceID("PulseDot")))
+        service.syncNow(mode: .completed)
+        XCTAssertEqual(world.program("PulseDot"), RuntimePrograms.expected(.working, ledCount: 2))
+        XCTAssertEqual(world.program("SidePulsePro"), RuntimePrograms.expected(.completed, ledCount: 8), "other devices carry on")
+        service.releaseHold(deviceID: world.deviceID("PulseDot"), after: 10)
+        uptime.withLock { $0 = 109 }
+        service.syncNow(mode: .completed)
+        XCTAssertEqual(world.program("PulseDot"), RuntimePrograms.expected(.working, ledCount: 2))
+        uptime.withLock { $0 = 110 }
+        service.syncNow(mode: .completed)
+        XCTAssertEqual(world.program("PulseDot"), RuntimePrograms.expected(.completed, ledCount: 2))
     }
 
     /// Returns whether the Manual clear wrote.

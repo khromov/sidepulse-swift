@@ -13,6 +13,8 @@ struct SettingsView: View {
                     .tabItem { Label("Animations", systemImage: "sparkles") }
                 DevicesTab(model: model)
                     .tabItem { Label("Devices", systemImage: "lightbulb") }
+                DarkHoursTab(model: model)
+                    .tabItem { Label(DarkHoursPresentation.title, systemImage: "moon") }
                 HooksTab(model: model)
                     .tabItem { Label("Hooks", systemImage: "link") }
             }
@@ -274,9 +276,7 @@ private struct ShowButton: View {
         Button("Show", action: action)
             .accessibilityLabel("Show \(label) animation on devices")
             .disabled(!model.canPreview)
-            .help(model.canPreview
-                  ? "Play this animation on connected devices for 3 seconds."
-                  : "Connect a device in Agent Status mode to preview.")
+            .help(model.previewHelp)
     }
 }
 
@@ -327,6 +327,15 @@ private struct DeviceSettingsRow: View {
             }
             .frame(width: 260)
         }
+        if device.connected, device.firmware != nil, let update = model.firmwareUpdates[device.id] {
+            if case .available(let version) = update {
+                LabeledContent("Firmware \(version) is available") {
+                    Button(FirmwarePresentation.upgradeTitle(version: version)) { model.upgradeFirmware(of: device) }
+                }
+            } else if let text = FirmwarePresentation.label(update) {
+                Text(text).font(.caption).foregroundStyle(.secondary).help(failureMessage(update))
+            }
+        }
         if let error = device.lastError, !error.isEmpty {
             Text("Error: \(error)")
                 .font(.caption)
@@ -339,6 +348,76 @@ private struct DeviceSettingsRow: View {
                 Button(MenuText.remove) { model.remove(device) }
             }
         }
+    }
+}
+
+private func failureMessage(_ state: FirmwareUpdateState) -> String {
+    if case .failed(let message) = state { return message }
+    return ""
+}
+
+// MARK: - Dark Hours
+
+private struct DarkHoursTab: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        let hours = model.settings.darkHours
+        Form {
+            Section {
+                Toggle(isOn: binding(\.enabled)) {
+                    Text("Turn LEDs off on a schedule")
+                    Text(DarkHoursPresentation.help)
+                }
+            } footer: {
+                if let status = DarkHoursPresentation.status(hours, now: Date()) {
+                    Text(status).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                DatePicker("From", selection: time(\.startMinute), displayedComponents: .hourAndMinute)
+                DatePicker("Until", selection: time(\.endMinute), displayedComponents: .hourAndMinute)
+                LabeledContent("Starts on") {
+                    HStack(spacing: 4) {
+                        ForEach(DarkHoursPresentation.weekdays(), id: \.index) { day in
+                            Toggle(day.label, isOn: weekday(day.index)).toggleStyle(.button)
+                        }
+                    }
+                }
+            } footer: {
+                Text(DarkHoursPresentation.overnightHelp).font(.caption).foregroundStyle(.secondary)
+            }
+            .environment(\.timeZone, DarkHoursPresentation.pickerTimeZone)
+            .disabled(!hours.enabled)
+            Section("Still show during Dark Hours") {
+                Toggle(AgentMode.waitingForInput.label, isOn: binding(\.allowWaiting))
+                Toggle(AgentMode.blockedError.label, isOn: binding(\.allowError))
+            }
+            .disabled(!hours.enabled)
+        }
+        .formStyle(.grouped)
+    }
+
+    private func binding(_ keyPath: WritableKeyPath<DarkHours, Bool>) -> Binding<Bool> {
+        Binding(get: { model.settings.darkHours[keyPath: keyPath] },
+                set: { value in model.update { $0.darkHours[keyPath: keyPath] = value } })
+    }
+
+    private func time(_ keyPath: WritableKeyPath<DarkHours, Int>) -> Binding<Date> {
+        Binding(get: { DarkHoursPresentation.date(minute: model.settings.darkHours[keyPath: keyPath]) },
+                set: { date in
+                    let minute = DarkHoursPresentation.minute(of: date)
+                    model.update { $0.darkHours[keyPath: keyPath] = minute }
+                })
+    }
+
+    private func weekday(_ index: Int) -> Binding<Bool> {
+        Binding(get: { model.settings.darkHours.weekdays.contains(index) },
+                set: { on in
+                    model.update { settings in
+                        if on { settings.darkHours.weekdays.insert(index) } else { settings.darkHours.weekdays.remove(index) }
+                    }
+                })
     }
 }
 

@@ -6,7 +6,7 @@ public struct ProviderDoctorInfo: Sendable, Equatable {
     public var configExists: Bool
     public var agentDetected: Bool
     /// Codex: false when `[features]` turns hooks off; Claude: false under `"disableAllHooks": true`
-    /// or when the file does not parse; OpenCode: always true.
+    /// or when the file does not parse; Antigravity: false when our group is `"enabled": false`; OpenCode: always true.
     public var hooksEnabled: Bool
     public var installedEvents: [String]
     public var missingEvents: [String]
@@ -96,6 +96,21 @@ public enum HookDoctor {
             if info.error == nil, cli.map({ text != OpenCodePluginInstaller.source(cliPath: $0) }) ?? true {
                 info.error = OpenCodePluginInstaller.outdatedProblem
             }
+        case .antigravity:
+            if !ClaudeHookInstaller.isBlank(text) {
+                do {
+                    guard case .object = try JSONValue.parse(text) else {
+                        info.error = "the top level is not a JSON object"
+                        return info
+                    }
+                } catch {
+                    info.error = String(describing: error)
+                    return info
+                }
+            }
+            info.hooksEnabled = !AntigravityHookInstaller.groupDisabled(in: text)
+            info.installedEvents = AntigravityHookInstaller.installedEvents(in: text)
+            info.hookCLIPaths = AntigravityHookInstaller.hookCLIPaths(in: text)
         }
         info.missingEvents = provider.events.filter { !info.installedEvents.contains($0) }
         // `install` writes an explicit $SIDEPULSE_CLI_PATH as is, so only its existence is checked.
@@ -154,6 +169,8 @@ public enum HookDoctor {
                 switch info.provider {
                 case .claude: lines.append("  hooks feature: disabled (\"disableAllHooks\": true, so Claude Code runs no hooks)")
                 case .codex: lines.append("  hooks feature: disabled ([features] turns hooks off, so Codex runs no hooks)")
+                case .antigravity:
+                    lines.append("  hooks feature: disabled (\"enabled\": false on the sidepulse group, so Antigravity runs no SidePulse hooks)")
                 case .opencode: break
                 }
             }
