@@ -53,6 +53,7 @@ fi
 echo "Building SidePulse $VERSION ($CONFIG${ARCH_FLAGS:+, arm64})..."
 # ARCH_FLAGS is unquoted on purpose: it holds zero or more separate arguments.
 swift build -c "$CONFIG" $ARCH_FLAGS --product sidepulse
+swift build -c "$CONFIG" $ARCH_FLAGS --product sidepulse-streamdeck
 swift build -c "$CONFIG" $ARCH_FLAGS --product SidePulseApp
 BIN=$(swift build -c "$CONFIG" $ARCH_FLAGS --show-bin-path)
 
@@ -63,14 +64,21 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 # The CLI goes in Helpers/ because on case-insensitive APFS MacOS/sidepulse would
 # collide with MacOS/SidePulse.
 cp "$BIN/SidePulseApp" "$APP/Contents/MacOS/SidePulse"
-cp "$BIN/sidepulse" "$APP/Contents/Helpers/sidepulse"
-chmod 755 "$APP/Contents/MacOS/SidePulse" "$APP/Contents/Helpers/sidepulse"
+cp "$BIN/sidepulse" "$BIN/sidepulse-streamdeck" "$APP/Contents/Helpers/"
+chmod 755 "$APP/Contents/MacOS/SidePulse" "$APP/Contents/Helpers/sidepulse" "$APP/Contents/Helpers/sidepulse-streamdeck"
 sed "s/__VERSION__/$VERSION/g" "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.plist"
 if [ "$DISTRIBUTION" -eq 0 ]; then
     /usr/libexec/PlistBuddy -c 'Delete :SUFeedURL' "$APP/Contents/Info.plist"
 fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
+
+# Settings > General installs the Stream Deck plugin as links to these files.
+DECK="$APP/Contents/Resources/StreamDeck"
+mkdir -p "$DECK/ui"
+sed "s/__VERSION__/$VERSION/g" "$ROOT/Resources/StreamDeck/manifest.json" > "$DECK/manifest.json"
+cp "$ROOT/Resources/StreamDeck/ui/status.html" "$DECK/ui/"
+"$BIN/sidepulse-streamdeck" --write-assets "$DECK"
 
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
 ditto "$BIN/Sparkle.framework" "$SPARKLE"
@@ -89,6 +97,8 @@ xattr -cr "$APP" 2>/dev/null || true
 # Nested code first, then the bundle (which seals Info.plist and the helper). Sparkle's
 # docs sign its helpers one by one because --deep would mis-sign them.
 codesign --force $SIGN_FLAGS --sign "$IDENTITY" --identifier io.sidepulse.swift.cli "$APP/Contents/Helpers/sidepulse"
+codesign --force $SIGN_FLAGS --sign "$IDENTITY" --identifier io.sidepulse.swift.streamdeck \
+    "$APP/Contents/Helpers/sidepulse-streamdeck"
 codesign --force $SIGN_FLAGS --sign "$IDENTITY" "$SPARKLE/Versions/B/Autoupdate"
 codesign --force $SIGN_FLAGS --sign "$IDENTITY" "$SPARKLE/Versions/B/Updater.app"
 codesign --force $SIGN_FLAGS --sign "$IDENTITY" "$SPARKLE"

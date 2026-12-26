@@ -16,6 +16,8 @@ final class SettingsModel: ObservableObject {
     /// Nil until the shell's PATH has been read once.
     @Published private(set) var cliPathCheck: CLIPathCheck?
     @Published private(set) var shellProfile: URL?
+    @Published private(set) var streamDeck: StreamDeckPluginState = .notInstalled
+    @Published private(set) var streamDeckBusy = false
     /// Nil in builds made from source, which have no updater.
     @Published private(set) var updates: UpdatePreferences?
     @Published var message: String?
@@ -182,6 +184,27 @@ final class SettingsModel: ObservableObject {
             message = CLILinkPresentation.pathFailureMessage(error)
         }
         refreshCommandLine()
+    }
+
+    // MARK: Stream Deck
+
+    func refreshStreamDeck() {
+        assignIfChanged(\.streamDeck, services.streamDeckState())
+    }
+
+    func performStreamDeck(_ action: HookAction) {
+        guard !streamDeckBusy else { return }
+        streamDeckBusy = true
+        message = nil
+        Task {
+            do {
+                message = StreamDeckPluginPresentation.resultMessage(action, restart: try await services.performStreamDeck(action))
+            } catch {
+                message = StreamDeckPluginPresentation.failureMessage(action, error: error)
+            }
+            streamDeckBusy = false
+            refreshStreamDeck()
+        }
     }
 
     // MARK: Updates

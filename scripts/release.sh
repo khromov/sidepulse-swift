@@ -73,6 +73,7 @@ fi
 # Every build config shares one SwiftPM output directory, so a concurrent build can swap in other binaries.
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
 for bin in "$APP/Contents/MacOS/SidePulse" "$APP/Contents/Helpers/sidepulse" \
+    "$APP/Contents/Helpers/sidepulse-streamdeck" \
     "$SPARKLE/Sparkle" "$SPARKLE/Autoupdate" "$SPARKLE/Updater.app/Contents/MacOS/Updater"; do
     ARCHS=$(lipo -archs "$bin")
     if [ "$ARCHS" != arm64 ]; then

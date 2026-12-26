@@ -13,7 +13,7 @@ Read the relevant section before you change behavior, and keep both files in syn
 
 ```sh
 swift build                                   # all targets (debug)
-swift test                                    # both XCTest suites
+swift test                                    # all XCTest suites
 swift test --filter StatusEngineTests         # one test class
 swift test --filter StatusEngineTests/testAggregatesHighestPriorityStatus   # one test
 swift run sidepulse --help
@@ -40,6 +40,7 @@ Targets (`Package.swift`):
 - **`SidePulseCore`**: Foundation, Darwin, IOKit, SQLite3 (which Foundation already loads) and Synchronization only, and it **must never import AppKit or SwiftUI**. Shared state goes behind a `Mutex` rather than an `NSLock`. Every agent hook runs the CLI on every tool call, so the hook path must launch fast.
 - **`SidePulseFirmware`**: finds, verifies and installs device firmware, for the CLI and the app. A Dot's board revisions need different images, so nothing is sent to a Dot whose revision is unknown.
 - **`SidePulseCLI`**: a library holding all the commands, so tests can call it directly. The `sidepulse` executable is a one-line wrapper around `SidePulseCLI.main`.
+- **`SidePulseStreamDeck`**: the Stream Deck plugin process, without AppKit. The `sidepulse-streamdeck` executable is a one-line wrapper, bundled as `Contents/Helpers/sidepulse-streamdeck` and started by Stream Deck, not by the app.
 - **`SidePulseApp`**: the AppKit/SwiftUI menu-bar app. `scripts/build-app.sh` bundles it as `Contents/MacOS/SidePulse`. The CLI goes into `Contents/Helpers/sidepulse` because the default case-insensitive APFS would treat `MacOS/sidepulse` and `MacOS/SidePulse` as the same file. `Sparkle.framework` goes into `Contents/Frameworks`, and `AppUpdater.swift` is the only file that imports it.
 
 Data flow:
@@ -65,12 +66,13 @@ Key design points that span several files:
 ## Invariants and conventions
 
 - **Hook path.** `hook-log` always exits 0 and never writes to stdout, except for the JSON reply Antigravity requires. That reply must never be `auto_approve`, which skips the user's permission prompts. `SidePulseCLI.main` dispatches it before anything else.
-- **Tests and real config.** Tests must never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/Library/LaunchAgents` or the data directory. Use a temp dir with `SidePulsePaths(environment: [...], home: tmp)` and `SIDEPULSE_HOME`.
+- **Tests and real config.** Tests must never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/Library/LaunchAgents`, `~/Library/Application Support/com.elgato.StreamDeck` or the data directory. Use a temp dir with `SidePulsePaths(environment: [...], home: tmp)` and `SIDEPULSE_HOME`.
 - **Config and state writes.** Use `FileUtil.atomicWrite`. It writes to the real file behind a symlink (`realpath`, or one hop for a dangling link), so dotfile links survive, and it refuses to touch read-only files. Writes to third-party configs (Claude settings.json, Codex config.toml, Antigravity hooks.json) back up the old file as `<file>.bak.<stamp>` when they change it, keeping the newest 3. The OpenCode plugin is SidePulse's own file: install backs up a changed older copy and uninstall deletes it.
 - **`LEDS.LED` writes.** This file is the exception: it is written in place by `LedWriter`, and only truncated after the caller re-checks that it still wants the write. The re-check matters because `open()` can block on the macOS removable-volume permission prompt.
 - **Finding SidePulse hooks.** Identify our hooks, current and Python-era, only by command markers (`HookCommand.isSidePulseCommand`), never by log paths. The OpenCode plugin is ours only with the exact `OpenCodePluginInstaller.marker` line; never replace or delete any other `sidepulse.js`.
 - **Stable hook command.** Hook commands point at the stable `~/.local/bin/sidepulse` link. Codex trust hashes bind to the exact command string, so changing the command format invalidates trust.
 - **CLI link.** At launch the app points `~/.local/bin/sidepulse` at its own `Helpers/sidepulse` (`CLILink.installAtLaunch`), but only over a missing, dangling or other-`SidePulse.app` link. Anything else there is replaced only from the Settings **Install** button. Swap the link with a rename, never remove-then-create, because hooks run it at any moment.
+- **Stream Deck plugin.** `StreamDeckPlugin` writes a real folder with a manifest copy and symlinks into the app. Never make the folder itself a symlink: deleting the plugin in Stream Deck could then delete files inside the signed app. At launch only an outdated folder of ours is rewritten, and only Install and Uninstall restart Stream Deck. Never change the plugin or action UUID, because users' keys refer to them.
 - **Built-in animations.** `Sources/SidePulseCore/LED/BuiltInPrograms.swift` holds the animations and profiles copied from the Python project and is now the source of truth; Swift-only ones (such as Signal) go in `ExtraPrograms.swift`.
 - **Version.** The version string lives in `SidePulseConstants.version` (`Support/Paths.swift`). `build-app.sh` reads it from there with sed.
 - **Updates.** Only `build-app.sh --distribution` keeps `SUFeedURL`, so builds from source never update themselves into a release. Installed apps trust only the `SUPublicEDKey` in `Resources/Info.plist` (its private half is in the release Mac's keychain) and read the feed from `releases/latest/download/appcast.xml`. Changing either strands every installed copy. The Updates section of `docs/ARCHITECTURE.md` has the details.

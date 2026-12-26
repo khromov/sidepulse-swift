@@ -77,6 +77,7 @@ spctl -a -vv -t exec "$X/SidePulse.app"                # accepted, source=Notari
 codesign --verify --deep --strict "$X/SidePulse.app"
 lipo -archs "$X/SidePulse.app/Contents/MacOS/SidePulse" # arm64
 lipo -archs "$X/SidePulse.app/Contents/Helpers/sidepulse"
+lipo -archs "$X/SidePulse.app/Contents/Helpers/sidepulse-streamdeck"
 lipo -archs "$X/SidePulse.app/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
 plutil -extract SUFeedURL raw -o - "$X/SidePulse.app/Contents/Info.plist"   # .../releases/latest/download/appcast.xml
 "$X/SidePulse.app/Contents/Helpers/sidepulse" version   # sidepulse X.Y.Z

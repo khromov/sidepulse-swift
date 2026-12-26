@@ -114,6 +114,33 @@ final class AppServices {
         return text
     }
 
+    // MARK: Stream Deck
+
+    func streamDeckState() -> StreamDeckPluginState {
+        StreamDeckPlugin.state(paths: paths)
+    }
+
+    func performStreamDeck(_ action: HookAction) async throws -> StreamDeckRestart {
+        switch action {
+        case .install: try StreamDeckPlugin.install(paths: paths)
+        case .uninstall: try StreamDeckPlugin.uninstall(paths: paths)
+        }
+        let restart = await StreamDeckApp.restart()
+        DiagnosticsLog.shared.log("settings: stream deck plugin \(action.rawValue) (Stream Deck: \(restart))")
+        return restart
+    }
+
+    /// Never restarts Stream Deck: a running plugin notices the new binary itself.
+    func updateStreamDeckPluginAtLaunch() {
+        do {
+            if try StreamDeckPlugin.updateAtLaunch(paths: paths) {
+                DiagnosticsLog.shared.log("app: updated \(paths.streamDeckPluginDir.path)")
+            }
+        } catch {
+            DiagnosticsLog.shared.log("app: could not update the Stream Deck plugin: \(ErrorText.describe(error))")
+        }
+    }
+
     // MARK: Launch at login
 
     private var launchAgent: LaunchAgentManager { LaunchAgentManager(paths: paths) }
