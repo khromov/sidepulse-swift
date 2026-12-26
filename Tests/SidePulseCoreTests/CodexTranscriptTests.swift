@@ -162,6 +162,24 @@ final class CodexTranscriptTests: XCTestCase {
         XCTAssertTrue(CodexApprovalLog(home: root).decisions(for: [request]).isEmpty)
     }
 
+    /// Regression: new rows sit in the write-ahead log, so another database could look newer than the one in use.
+    func testTheDatabaseInUseIsTheOneWithTheNewestWrites() throws {
+        makeLog("logs_1.sqlite", rows: [])
+        makeLog("logs_2.sqlite", rows: [])
+        let live = root.appendingPathComponent("logs_2.sqlite")
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(live.path, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        XCTAssertEqual(sqlite3_exec(database, "PRAGMA journal_mode=WAL;", nil, nil, nil), SQLITE_OK)
+        for (url, age) in [(live, 100.0), (root.appendingPathComponent("logs_1.sqlite"), 50)] {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: url.path)
+        }
+        let insert = "INSERT INTO logs(ts,ts_nanos,thread_id,target,feedback_log_body) VALUES"
+            + "(101,0,'s','codex_core::session::handlers','\(body("approved"))');"
+        XCTAssertEqual(sqlite3_exec(database, insert, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(CodexApprovalLog(home: root).decisions(for: [request]).count, 1)
+    }
+
     func testLogDirectoryFollowsCodexsOverrides() {
         func home(_ environment: [String: String]) -> String {
             CodexApprovalLog(paths: SidePulsePaths(environment: environment, home: URL(fileURLWithPath: "/Users/t"))).home.path
@@ -173,23 +191,59 @@ final class CodexTranscriptTests: XCTestCase {
 
     // MARK: Runtime
 
-    func testRuntimeClearsAskOnceTheCommandIsApproved() throws {
-        let world = RuntimeWorld()
-        defer { world.tearDown() }
+    private func options(_ world: RuntimeWorld, interval: TimeInterval = 0.05) -> RuntimeOptions {
         var options = world.options()
         options.codexApprovalLog = CodexApprovalLog(home: root)
-        options.codexApprovalInterval = 0.05
-        let runtime = try world.startRuntime(options)
-        let now = Date()
-        func line(_ event: String, call: String?) -> JSONObject {
-            var line: JSONObject = ["logged_at": .string(TimeFormat.iso8601Millis(now)), "hook_event_name": .string(event),
+        options.codexApprovalInterval = interval
+        return options
+    }
+
+    private func openPrompt(at date: Date) -> [JSONObject] {
+        [("PreToolUse", "call"), ("PermissionRequest", nil)].map { (event: String, call: String?) in
+            var line: JSONObject = ["logged_at": .string(TimeFormat.iso8601Millis(date)), "hook_event_name": .string(event),
                                     "session_id": .string("s"), "turn_id": .string("turn"), "tool_name": .string("Bash"),
                                     "tool_input": .object(["command": .string("sleep 60")])]
             line["tool_use_id"] = call.map(JSONValue.string)
             return line
         }
-        runtime.ingest(provider: "codex", line: line("PreToolUse", call: "call"))
-        runtime.ingest(provider: "codex", line: line("PermissionRequest", call: nil))
+    }
+
+    /// Regression: a prompt open across a restart was never looked up again, even if it was answered meanwhile.
+    func testAPromptOpenAcrossARestartIsStillLookedUp() throws {
+        let world = RuntimeWorld()
+        defer { world.tearDown() }
+        let now = Date()
+        try world.writeLog(provider: "codex", records: openPrompt(at: now))
+        makeLog(rows: [(Int(now.timeIntervalSince1970) + 1, 0, "s", body("approved"))])
+        let runtime = try world.startRuntime(options(world))
+        XCTAssertTrue(runtimeWait { runtime.snapshot().aggregate.mode == .toolRunning })
+    }
+
+    /// Regression: a lookup still running when the runtime stopped changed its rows afterwards.
+    func testALookupFinishingAfterStopChangesNothing() throws {
+        let world = RuntimeWorld()
+        defer { world.tearDown() }
+        let now = Date()
+        makeLog(rows: [(Int(now.timeIntervalSince1970) + 1, 0, "s", body("approved"))])
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("logs_2.sqlite").path, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        XCTAssertEqual(sqlite3_exec(database, "BEGIN EXCLUSIVE;", nil, nil, nil), SQLITE_OK)
+        let runtime = try world.startRuntime(options(world, interval: 0.005))
+        for line in openPrompt(at: now) { runtime.ingest(provider: "codex", line: line) }
+        usleep(25_000)
+        runtime.stop()
+        XCTAssertEqual(sqlite3_exec(database, "ROLLBACK;", nil, nil, nil), SQLITE_OK)
+        usleep(150_000)
+        XCTAssertEqual(runtime.snapshot().aggregate.mode, .waitingForInput)
+    }
+
+    func testRuntimeClearsAskOnceTheCommandIsApproved() throws {
+        let world = RuntimeWorld()
+        defer { world.tearDown() }
+        let runtime = try world.startRuntime(options(world))
+        let now = Date()
+        for line in openPrompt(at: now) { runtime.ingest(provider: "codex", line: line) }
         XCTAssertEqual(runtime.snapshot().aggregate.mode, .waitingForInput)
         makeLog(rows: [(Int(now.timeIntervalSince1970) + 1, 0, "s", body("approved"))])
         XCTAssertTrue(runtimeWait { runtime.snapshot().aggregate.mode == .toolRunning })

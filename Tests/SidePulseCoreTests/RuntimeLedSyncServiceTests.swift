@@ -107,6 +107,40 @@ final class RuntimeLedSyncServiceTests: XCTestCase {
         XCTAssertEqual(world.program("PulseDot"), RuntimePrograms.expected(.completed, ledCount: 2))
     }
 
+    /// Regression: the version was read once per mount, so an upgrade without a remount never showed.
+    func testFirmwareIsReadAgainAfterAnUpgradeWithoutARemount() throws {
+        let status = world.addDevice("SidePulsePro").appendingPathComponent("STATUS.TXT")
+        func report(_ version: String) throws {
+            try "release_version \(version)\nserial SP-1\n".write(to: status, atomically: false, encoding: .utf8)
+        }
+        let uptime = Mutex(1000.0), reads = Mutex(0), id = world.deviceID("SidePulsePro")
+        try report("1.1.17")
+        let service = makeService(clock: { uptime.withLock { $0 } }, readFirmware: {
+            reads.withLock { $0 += 1 }
+            return try FirmwareInfo.read(volume: $0)
+        })
+        let settings = box.value
+        func version() -> String? { service.deviceInfos(settings: settings).first?.firmware?.version }
+        func poll(at time: Double, expecting count: Int) {
+            uptime.withLock { $0 = time }
+            service.pollDevices()
+            XCTAssertTrue(runtimeWait { reads.withLock { $0 } >= count }, "read \(count) at \(time)")
+            runtimeSpin(0.02)
+            XCTAssertEqual(reads.withLock { $0 }, count, "at \(time)")
+        }
+        poll(at: 1000, expecting: 1)
+        poll(at: 5000, expecting: 1)
+        XCTAssertTrue(service.hold(deviceID: id))
+        service.releaseHold(deviceID: id, after: 10)
+        poll(at: 5009, expecting: 1)
+        poll(at: 5010, expecting: 2)
+        XCTAssertEqual(version(), "1.1.17", "still applying; the known version stays up")
+        try report("1.1.18")
+        poll(at: 5020, expecting: 3)
+        XCTAssertEqual(version(), "1.1.18")
+        poll(at: 5040, expecting: 3)
+    }
+
     /// Returns whether the Manual clear wrote.
     private func clear(_ service: LedSyncService, _ deviceID: String) throws -> Bool {
         let outcome = RuntimeInbox<Result<Bool, Error>>()

@@ -178,7 +178,8 @@ serial state queue. Callers rely on these rules:
   has not changed since the menu showed it.
 - `LedSyncService.hold` keeps syncs, previews and keepalive reads off a device
   while it takes firmware. It waits (bounded, 5 s) for a write under way, and
-  `releaseHold` ends it after a delay.
+  `releaseHold` ends it after a delay, and then the device's firmware version is
+  read again for up to a minute, because the volume can stay mounted.
 - `stop()` ends a playing preview and waits (bounded, 2 s) for queued LED
   writes, then closes `LedSyncService`'s current generation, and waits (1 s)
   for keepalive reads. LED work captures its generation when queued and
@@ -341,7 +342,7 @@ menu and Settings show no update controls.
 | Runtime | `SidePulseCore/Runtime/*` | `LedSyncService`, `SidePulseRuntime` |
 | Presentation | `SidePulseCore/Presentation/*` | UI-agnostic menu/session-row/settings view models (unit-tested, including `CLILinkPresentation`), `HookCLIPath`. The UI's hook state is `ProviderDoctorInfo` (`HookState` is a typealias) |
 | CLI | `SidePulseCLI/*`, `sidepulse/main.swift` | argument parsing and commands; `SidePulseCLI.main(args) -> Int32` |
-| Firmware | `SidePulseFirmware/*` | a library shared by the CLI and the app: `FirmwareTarget` (model and Dot revision), `FirmwareReleases` (release lookup), `FirmwarePackage` (package and checksum checks), `FirmwareUpdateChecker` (cached checks for the app), `ZipArchive` (stored/deflate reader whose inflate never exceeds the declared size), `HTTPDownload` (capped GET, injected as `CLIEnvironment.download`) |
+| Firmware | `SidePulseFirmware/*` | a library shared by the CLI and the app: `FirmwareTarget` (model and Dot revision), `FirmwareReleases` (release lookup), `FirmwarePackage` (package and checksum checks), `FirmwareUpdateChecker` (cached checks for the app), `FirmwareInstall` and `FirmwareInstallResults` (the app's upgrade and what it shows afterwards), `ZipArchive` (stored/deflate reader whose inflate never exceeds the declared size), `HTTPDownload` (capped GET, injected as `CLIEnvironment.download`) |
 | App | `SidePulseApp/*` | NSStatusItem menu, SwiftUI settings, `SDEjectGuard` (DiskArbitration), `FirmwareUpdates` and `AppUpdater`, the only file that imports Sparkle |
 
 `SidePulseCore` must not import AppKit or SwiftUI, so the hook process starts

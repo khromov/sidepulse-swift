@@ -11,8 +11,7 @@ final class FirmwareUpdates {
     private let runtime: SidePulseRuntime
     private var checking = false
     private var checkedDevices: [String: FirmwareInfo] = [:]
-    /// A device's own results outlive checks until it restarts with other firmware.
-    private var results: [String: (info: FirmwareInfo, state: FirmwareUpdateState)] = [:]
+    private var results = FirmwareInstallResults()
     private var installing: String?
 
     /// Downloads block, and the checker remembers its last answer, so both stay on this queue.
@@ -23,7 +22,7 @@ final class FirmwareUpdates {
         let checker = FirmwareUpdateChecker()
     }
 
-    private nonisolated static let restartTime: TimeInterval = 10
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     init(runtime: SidePulseRuntime) {
         self.runtime = runtime
@@ -33,7 +32,7 @@ final class FirmwareUpdates {
     func refresh() {
         var devices: [String: FirmwareInfo] = [:]
         for device in runtime.deviceInfos() where device.connected { devices[device.id] = device.firmware }
-        results = results.filter { devices[$0.key] == nil || devices[$0.key] == $0.value.info }
+        results.expire(devices: devices, now: now)
         guard !devices.isEmpty else {
             publish([:])
             return
@@ -53,7 +52,7 @@ final class FirmwareUpdates {
     }
 
     private func publish(_ checked: [String: FirmwareUpdateState]) {
-        let new = checked.merging(results.mapValues(\.state)) { $1 }
+        let new = results.states(over: checked)
         guard new != states else { return }
         states = new
         onChange?()
@@ -69,24 +68,18 @@ final class FirmwareUpdates {
         alert.informativeText = FirmwarePresentation.confirmMessage
         alert.addButton(withTitle: FirmwarePresentation.upgradeButton)
         alert.addButton(withTitle: FirmwarePresentation.cancelButton)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        // The menu still works behind the alert, so another confirmation may have been answered meanwhile.
+        guard alert.runModal() == .alertFirstButtonReturn, installing == nil,
+              states[deviceID] == .available(version: version) else { return }
 
         installing = deviceID
         set(.installing(version: version), for: deviceID, info: info)
         DiagnosticsLog.shared.log("firmware: installing \(version) on \(device.name) (\(device.root.path))")
         let leds = runtime.leds
         queue.async {
-            let result = Result {
-                let package = try FirmwareReleases().loadPackage(target: FirmwareTarget(info), version: version, file: nil)
-                guard try package.isUpgrade(from: info.version) else {
-                    throw FirmwareError("This firmware is no longer newer than the installed version.")
-                }
-                guard leds.hold(deviceID: deviceID) else {
-                    throw FirmwareError("An LED update of this device has not finished. Try again in a moment.")
-                }
-                try package.transfer(to: device.root, expecting: info)
-            }
-            leds.releaseHold(deviceID: deviceID, after: Self.restartTime)
+            let install = FirmwareInstall(hold: { leds.hold(deviceID: deviceID) },
+                                          release: { leds.releaseHold(deviceID: deviceID, after: $0) })
+            let result = Result { try install.run(version: version, on: device.root, info: info) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.finish(result, version: version, device: device, info: info) }
             }
@@ -103,7 +96,7 @@ final class FirmwareUpdates {
         case .failure(let error):
             let message = ErrorText.describe(error)
             DiagnosticsLog.shared.log("firmware: upgrade of \(device.name) failed: \(message)")
-            results[device.id] = nil
+            results.remove(device.id)
             states[device.id] = .available(version: version)
             onChange?()
             AppServices.showAlert(title: "Firmware upgrade failed", message: message, style: .warning)
@@ -111,7 +104,7 @@ final class FirmwareUpdates {
     }
 
     private func set(_ state: FirmwareUpdateState, for deviceID: String, info: FirmwareInfo) {
-        results[deviceID] = (info, state)
+        results.record(state, for: deviceID, info: info, now: now)
         states[deviceID] = state
         onChange?()
     }

@@ -124,11 +124,12 @@ public struct FirmwarePackage: Sendable, Equatable {
 
     /// Reads the device again first: a download can take a while, and a different card in the same slot must not
     /// get this image.
-    public func transfer(to root: URL, expecting info: FirmwareInfo) throws {
+    public func transfer(to root: URL, expecting info: FirmwareInfo, willWrite: () -> Void = {}) throws {
         try check(for: FirmwareTarget(info))
         guard try FirmwareInfo.read(volume: root) == info else {
             throw FirmwareError("The connected device changed. Run the upgrade again.")
         }
+        willWrite()
         try FirmwareWriter.write(payload, toVolume: root)
     }
 
@@ -228,18 +229,22 @@ public struct FirmwareReleases {
         throw FirmwareError("No published \(target.name) firmware package found\(requested).")
     }
 
-    /// The newest release for each target, without downloading any image.
-    public func latestVersions(for targets: Set<FirmwareTarget>) throws -> [FirmwareTarget: String] {
+    /// The newest release for each target, without downloading any image. A failure keeps the answers found before it.
+    func latestVersions(for targets: Set<FirmwareTarget>) -> (versions: [FirmwareTarget: String], failure: Error?) {
         var remaining = targets
         var latest: [FirmwareTarget: String] = [:]
-        for release in try publishedVersions() where !remaining.isEmpty {
-            let checksums = try checksums(of: release)
-            for target in remaining where try target.packageName(release: release, checksums: checksums) != nil {
-                latest[target] = release
-                remaining.remove(target)
+        do {
+            for release in try publishedVersions() where !remaining.isEmpty {
+                let checksums = try checksums(of: release)
+                for target in remaining where try target.packageName(release: release, checksums: checksums) != nil {
+                    latest[target] = release
+                    remaining.remove(target)
+                }
             }
+        } catch {
+            return (latest, error)
         }
-        return latest
+        return (latest, nil)
     }
 
     private func checksums(of release: String) throws -> [String: String] {

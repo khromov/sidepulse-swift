@@ -23,9 +23,7 @@ public final class StatusEngine {
     private var backgroundTasks: [String: Set<String>] = [:]
     /// Codex sessions the user never started, by the time they were last seen.
     private var internalSessions: [String: Date] = [:]
-    private var approvals = CodexApprovalTracker()
-    /// When each row's newest prompt that names a command was logged.
-    private var commandPromptAt: [String: Date] = [:]
+    private(set) var approvals = CodexApprovalTracker()
 
     /// The socket server stops waiting for a stalled message after about 0.25 s, so it
     /// can arrive after newer events; the bound keeps a backward clock jump from
@@ -64,8 +62,20 @@ public final class StatusEngine {
         let notificationType = PyText.strip(PyText.str(event.raw["notification_type"])).lowercased()
         if Self.shouldIgnoreTransition(from: statuses[key], to: status, pending: pending[key] ?? [],
                                        notificationType: notificationType) { return nil }
-        statuses[key] = status
-        return status
+        let row = uncoveringPrompt(status)
+        statuses[key] = row
+        return row
+    }
+
+    /// A question hides a command prompt of its session that is still open, so answering it brings that one back.
+    private func uncoveringPrompt(_ status: AgentStatus) -> AgentStatus {
+        guard status.mode != .waitingForInput, let prompt = pending[status.agentID]?.min(),
+              ModeClassifier.isQuestionTool(provider: status.provider, toolName: status.toolName) else { return status }
+        var row = status
+        row.mode = .waitingForInput
+        row.eventName = "PermissionRequest"
+        row.toolName = prompt.split(separator: "\u{0}").first.map(String.init)
+        return row
     }
 
     @discardableResult
@@ -127,6 +137,8 @@ public final class StatusEngine {
                   abs(row.updatedAt.timeIntervalSince(scannedRow.updatedAt)) < 0.001 else { continue }
             pending[key, default: []].formUnion(signatures)
         }
+        approvals.merge(recovery.approvals)
+        dropAnsweredApprovals()
         return changed
     }
 
@@ -140,7 +152,7 @@ public final class StatusEngine {
         metadataBySession = metadataBySession.filter { keep($0.value.lastSeen) }
         pending = pending.filter { statuses[$0.key] != nil }
         backgroundTasks = backgroundTasks.filter { statuses[$0.key] != nil }
-        commandPromptAt = commandPromptAt.filter { statuses[$0.key] != nil }
+        approvals.prune { statuses[$0] != nil }
         internalSessions = internalSessions.filter { keep($0.value) }
         dropAnsweredApprovals()
     }
@@ -365,7 +377,6 @@ public final class StatusEngine {
         switch event.eventName {
         case "PermissionRequest" where signature != nil:
             pending[key, default: []].insert(signature!)
-            commandPromptAt[key] = event.loggedAt
         case "PostToolUse", "PostToolUseFailure":
             guard let signature, var set = pending[key] else { return }
             set.remove(signature)
@@ -392,12 +403,13 @@ public final class StatusEngine {
     @discardableResult
     public func resolve(_ approval: CodexApproval, _ decision: CodexDecision) -> AgentStatus? {
         guard approvals.waiting.contains(approval) else { return nil }
+        if !decision.approved { approvals.closeDenied(approval) }
         let key = approval.statusKey
         pending[key]?.remove(approval.signature)
         if pending[key]?.isEmpty ?? false { pending[key] = nil }
         dropAnsweredApprovals()
-        guard pending[key] == nil, var row = statuses[key], row.mode == .waitingForInput,
-              row.eventName == "PermissionRequest", row.updatedAt == commandPromptAt[key] else { return nil }
+        guard pending[key] == nil, !approvals.hasUnnamedPrompt(key), var row = statuses[key],
+              row.mode == .waitingForInput, row.eventName == "PermissionRequest" else { return nil }
         row.mode = decision.approved ? .toolRunning : .working
         row.eventName = "PermissionResolved"
         row.updatedAt = max(row.updatedAt, decision.decidedAt)
@@ -462,12 +474,14 @@ public final class StatusEngine {
 
     private static let turnEvents: Set<String> = [
         "UserPromptSubmit", "Stop", "SubagentStop", "Interrupt", "SessionEnd", "SessionStart",
+        // Antigravity calls its model again only once the turn's tools have returned.
+        "PreInvocation",
     ]
 
     /// A question stays up while the session's other tools keep running; a Codex row that waits after a Stop is a
     /// plan review.
     private static func holdsQuestion(_ previous: AgentStatus, against current: AgentStatus) -> Bool {
-        guard previous.mode == .waitingForInput, ["claude", "codex"].contains(previous.provider),
+        guard previous.mode == .waitingForInput, ["claude", "codex", "antigravity"].contains(previous.provider),
               ModeClassifier.isQuestionTool(provider: previous.provider, toolName: previous.toolName)
                 || previous.provider == "codex" && previous.eventName == "Stop" else { return false }
         return !ModeClassifier.isQuestionTool(provider: current.provider, toolName: current.toolName)

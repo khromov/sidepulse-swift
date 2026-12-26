@@ -344,6 +344,81 @@ final class CLIFirmwareTests: XCTestCase {
         XCTAssertEqual(requests, before, "nothing to look up")
     }
 
+    /// Regression: one unreachable older release hid the answers already found.
+    func testCheckerKeepsAnswersFoundBeforeAFailure() {
+        let checker = FirmwareUpdateChecker(releases: FirmwareReleases(download: { url, _ in
+            if url.host == "api.github.com" { return Data(#"[{"name":"v1.1.18","type":"dir"},{"name":"v1.1.17","type":"dir"}]"#.utf8) }
+            if url.path.contains("1.1.17") { throw URLError(.timedOut) }
+            return Data("\(String(repeating: "0", count: 64))  sidepulse-pro-1.1.18-ota.zip\n".utf8)
+        }), clock: { 0 })
+        let states = checker.states(for: ["pro": FirmwareInfo(model: .pro, version: "1.1.0", serial: "a"),
+                                          "dot": FirmwareInfo(model: .dot, version: "1.1.0", serial: "b", boardRevision: 5)])
+        XCTAssertEqual(states["pro"], .available(version: "1.1.18"))
+        guard case .failed(let message)? = states["dot"] else { return XCTFail("\(states)") }
+        XCTAssertTrue(message.hasPrefix("Could not download"), message)
+    }
+
+    // MARK: The app's upgrade
+
+    /// Regression: the LEDs also paused for 10 seconds when nothing had been sent.
+    func testLEDsPauseOnlyForAnImageThatWasSent() throws {
+        let data = Self.package()
+        let sums = Data("\(FirmwareChecksums.sha256(data))  sidepulse-pro-1.1.0-ota.zip\n".utf8)
+        let info = try FirmwareInfo.read(volume: pro)
+        func run(info: FirmwareInfo, offline: Bool = false, canHold: Bool = true) -> (steps: [String], error: String?) {
+            var steps: [String] = []
+            let install = FirmwareInstall(
+                releases: FirmwareReleases(download: { url, _ in
+                    if offline { throw URLError(.notConnectedToInternet) }
+                    return url.lastPathComponent == "SHA256SUMS.txt" ? sums : data
+                }),
+                hold: { steps.append("hold"); return canHold }, release: { steps.append("release \(Int($0))") })
+            do { try install.run(version: "1.1.0", on: pro, info: info) } catch { return (steps, ErrorText.describe(error)) }
+            return (steps, nil)
+        }
+        XCTAssertEqual(run(info: info, offline: true).steps, [], "a failed download never touches the device")
+        var newer = info
+        newer.version = "1.1.0"
+        XCTAssertEqual(run(info: newer).steps, [])
+        XCTAssertEqual(run(info: info, canHold: false).steps, ["hold", "release 0"])
+        var other = info
+        other.serial = "SP-OTHER"
+        let changed = run(info: other)
+        XCTAssertEqual(changed.steps, ["hold", "release 0"])
+        XCTAssertEqual(changed.error, "The connected device changed. Run the upgrade again.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
+
+        let sent = run(info: info)
+        XCTAssertNil(sent.error)
+        XCTAssertEqual(sent.steps, ["hold", "release 10"])
+        XCTAssertEqual(try Data(contentsOf: image), Data("encrypted firmware payload".utf8))
+    }
+
+    /// Regression: an upgrade that did not take was never offered again.
+    func testAnUpgradeThatDidNotTakeIsOfferedAgain() {
+        let old = FirmwareInfo(model: .pro, version: "1.1.17", serial: "SP-1")
+        var upgraded = old
+        upgraded.version = "1.1.18"
+        let offer = ["d": FirmwareUpdateState.available(version: "1.1.18")]
+        let sent = ["d": FirmwareUpdateState.transferred(version: "1.1.18")]
+        var results = FirmwareInstallResults()
+        results.record(.installing(version: "1.1.18"), for: "d", info: old, now: 0)
+        results.expire(devices: [:], now: 100_000)
+        XCTAssertEqual(results.states(over: offer), ["d": .installing(version: "1.1.18")], "a transfer has no time limit")
+
+        results.record(.transferred(version: "1.1.18"), for: "d", info: old, now: 100)
+        results.expire(devices: ["d": old], now: 159)
+        XCTAssertEqual(results.states(over: offer), sent)
+        results.expire(devices: [:], now: 159)
+        XCTAssertEqual(results.states(over: offer), sent, "it restarts")
+        results.expire(devices: ["d": old], now: 160)
+        XCTAssertEqual(results.states(over: offer), offer)
+
+        results.record(.transferred(version: "1.1.18"), for: "d", info: old, now: 100)
+        results.expire(devices: ["d": upgraded], now: 101)
+        XCTAssertEqual(results.states(over: ["d": .upToDate]), ["d": .upToDate])
+    }
+
     // MARK: Package verification
 
     func testFlatNestedStoredAndDeflatedPackagesAreAccepted() throws {

@@ -28,18 +28,29 @@ struct CodexApprovalTracker {
 
     static let maxOpenCalls = 1024
 
-    private var openCalls: [(command: Command, callID: String)] = []
+    private struct Call: Equatable {
+        var command: Command
+        var callID: String
+    }
+
+    private var openCalls: [Call] = []
     private(set) var waiting: [CodexApproval] = []
+    /// Tools with an open prompt that names no command, by row; nothing tells when one is answered.
+    private var unnamedPrompts: [String: Set<String>] = [:]
 
     mutating func observe(_ event: HookEvent, signature: String?) {
-        guard event.provider == "codex", event.toolName == "Bash", let signature, let sessionID = event.sessionID,
-              let turnID = PyText.nonEmptyString(event.raw["turn_id"]) else { return }
+        guard event.provider == "codex" else { return }
+        guard let signature else {
+            observeUnnamed(event)
+            return
+        }
+        guard event.toolName == "Bash", let sessionID = event.sessionID, let turnID = PyText.nonEmptyString(event.raw["turn_id"]) else { return }
         let command = Command(sessionID: sessionID, turnID: turnID, signature: signature)
         let callID = PyText.nonEmptyString(event.raw["tool_use_id"])
         switch event.eventName {
         case "PreToolUse":
             guard let callID else { return }
-            openCalls.append((command, callID))
+            openCalls.append(Call(command: command, callID: callID))
             if openCalls.count > Self.maxOpenCalls { openCalls.removeFirst() }
         case "PostToolUse":
             openCalls.removeAll { $0.command == command && $0.callID == callID }
@@ -54,8 +65,35 @@ struct CodexApprovalTracker {
         }
     }
 
+    private mutating func observeUnnamed(_ event: HookEvent) {
+        let key = event.statusKey, tool = event.toolName ?? ""
+        switch event.eventName {
+        case "PermissionRequest": unnamedPrompts[key, default: []].insert(tool)
+        case "PostToolUse": unnamedPrompts[key]?.remove(tool)
+        case "Stop", "Interrupt", "SessionEnd", "SubagentStop", "UserPromptSubmit": unnamedPrompts[key] = nil
+        default: break
+        }
+    }
+
+    func hasUnnamedPrompt(_ key: String) -> Bool { !(unnamedPrompts[key]?.isEmpty ?? true) }
+
     mutating func keepWaiting(where isPending: (CodexApproval) -> Bool) {
         waiting.removeAll { !isPending($0) }
+    }
+
+    /// A denied call never runs, so no PostToolUse closes it, and a retry of the same command would look ambiguous.
+    mutating func closeDenied(_ approval: CodexApproval) {
+        openCalls.removeAll { $0.callID == approval.callID }
+    }
+
+    mutating func merge(_ recovered: CodexApprovalTracker) {
+        openCalls += recovered.openCalls.filter { !openCalls.contains($0) }
+        waiting += recovered.waiting.filter { !waiting.contains($0) }
+        unnamedPrompts.merge(recovered.unnamedPrompts) { $0.union($1) }
+    }
+
+    mutating func prune(keepingRows keep: (String) -> Bool) {
+        unnamedPrompts = unnamedPrompts.filter { keep($0.key) }
     }
 }
 
@@ -97,11 +135,18 @@ public struct CodexApprovalLog: Sendable {
         return names.filter { $0.hasPrefix("logs_") && $0.hasSuffix(".sqlite") }
             .map { home.appendingPathComponent($0).path }
             .compactMap { path -> (path: String, modified: timespec)? in
-                var info = stat()
-                return stat(path, &info) == 0 ? (path, info.st_mtimespec) : nil
+                // Until a checkpoint, new rows change only the write-ahead log.
+                [path, path + "-wal"].compactMap(Self.modified).max(by: Self.isOlder).map { (path, $0) }
             }
-            .max { ($0.modified.tv_sec, $0.modified.tv_nsec) < ($1.modified.tv_sec, $1.modified.tv_nsec) }?.path
+            .max { Self.isOlder($0.modified, $1.modified) }?.path
     }
+
+    private static func modified(_ path: String) -> timespec? {
+        var info = stat()
+        return stat(path, &info) == 0 ? info.st_mtimespec : nil
+    }
+
+    private static func isOlder(_ a: timespec, _ b: timespec) -> Bool { (a.tv_sec, a.tv_nsec) < (b.tv_sec, b.tv_nsec) }
 
     private func decision(for approval: CodexApproval, in database: OpaquePointer?) -> CodexDecision? {
         var statement: OpaquePointer?

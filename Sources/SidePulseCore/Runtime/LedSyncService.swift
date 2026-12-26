@@ -31,6 +31,9 @@ public final class LedSyncService: @unchecked Sendable {
     let stallNotice: TimeInterval
     /// A failed firmware read (no STATUS.TXT, or no permission yet) is tried again this often.
     static let firmwareRetryInterval: TimeInterval = 60
+    /// After a firmware image, the version is read again this often for up to `rereadWindow`.
+    static let rereadInterval: TimeInterval = 10
+    static let rereadWindow: TimeInterval = 60
 
     let ioQueue = DispatchQueue(label: "sidepulse.leds.io", qos: .utility)
     /// Concurrent, so a card that hangs its read never delays another device's.
@@ -67,6 +70,8 @@ public final class LedSyncService: @unchecked Sendable {
         var sleeps = 0
         /// Devices taking a firmware image, by the time their LED writes may resume.
         var holds: [String: TimeInterval] = [:]
+        /// Devices whose firmware may have changed without a remount, by when to stop looking.
+        var rereadUntil: [String: TimeInterval] = [:]
     }
 
     /// Read once per mounted card, which `signature` tells apart.
@@ -161,8 +166,12 @@ public final class LedSyncService: @unchecked Sendable {
                 let previous = state.firmware[device.id]
                 var read = FirmwareRead(signature: signature, info: nil, startedAt: now, running: true)
                 if let previous, previous.signature == signature {
-                    guard !previous.running, previous.info == nil,
-                          now - previous.startedAt >= Self.firmwareRetryInterval else { continue }
+                    let age = now - previous.startedAt
+                    let held = state.holds[device.id].map { now < $0 } ?? false
+                    let upgraded = !held && age >= Self.rereadInterval && state.rereadUntil[device.id].map { now < $0 } ?? false
+                    guard !previous.running,
+                          upgraded || previous.info == nil && age >= Self.firmwareRetryInterval else { continue }
+                    read.info = previous.info
                     read.failures = previous.failures
                 } else if previous?.info != nil {
                     state.firmwareChanged = true
@@ -176,17 +185,21 @@ public final class LedSyncService: @unchecked Sendable {
             firmwareQueue.async { [self] in
                 var info: FirmwareInfo?
                 var failure: String?
+                var logVersion = false
                 do { info = try readFirmware(device.root) } catch { failure = ErrorText.describe(error) }
                 let firstFailure = shared.withLock { state -> Bool in
                     guard var read = state.firmware[device.id], read.signature == signature else { return false }
+                    let changed = info != nil && info != read.info
+                    if changed { state.rereadUntil[device.id] = nil }
                     read.running = false
                     read.info = info
                     if info == nil { read.failures += 1 }
                     state.firmware[device.id] = read
-                    if info != nil { state.firmwareChanged = true }
+                    if changed { state.firmwareChanged = true }
+                    logVersion = changed
                     return read.failures == 1 && info == nil
                 }
-                if let info {
+                if let info, logVersion {
                     let model = info.model.productName == device.displayName ? "" : "is a \(info.model.productName) that "
                     log("devices: \(device.displayName) (\(device.root.path)) \(model)runs firmware \(info.version)")
                 } else if firstFailure, let failure {
@@ -311,7 +324,12 @@ public final class LedSyncService: @unchecked Sendable {
 
     /// `delay` leaves the device time to apply the image and restart.
     public func releaseHold(deviceID: String, after delay: TimeInterval) {
-        shared.withLock { $0.holds[deviceID] = clock() + delay }
+        let end = clock() + delay
+        shared.withLock { state in
+            state.holds[deviceID] = end
+            // The volume can stay mounted, or come back unchanged between two polls.
+            state.rereadUntil[deviceID] = end + Self.rereadWindow
+        }
     }
 
     private func isHeld(_ id: String) -> Bool {

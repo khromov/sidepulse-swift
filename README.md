@@ -450,12 +450,15 @@ How the global display state is chosen:
 - **Codex approvals.** Codex runs no hook when you answer a command prompt. While
   one is open, SidePulse checks Codex's own log database
   (`~/.codex/logs_*.sqlite`, read-only) once a second for the decision on that
-  exact call, and shows Working as soon as it is there. The format is
+  exact call, and shows Working as soon as it is there and no other prompt is
+  open. This also covers a prompt that was open when SidePulse restarted. The format is
   undocumented: if it changes, or two open calls run the same command, the row
   stays Ask until the command finishes, as before.
-- **Questions.** A question from Claude (`AskUserQuestion`) or Codex
-  (`request_user_input`) stays Ask while the session's other tools keep running,
-  until it is answered, a tool fails (Claude) or the turn ends. Codex's
+- **Questions.** A question from Claude (`AskUserQuestion`), Codex
+  (`request_user_input`) or Antigravity (`ask_question`) stays Ask while the
+  session's other tools keep running, until it is answered, a tool fails (not
+  Codex) or the turn ends. If a command prompt is open too, the row stays Ask
+  after the answer. Codex's
   "Implement this plan?" shows as Ask too: at the end of a turn, the hook looks
   for the proposed plan in the session's own transcript.
 - **Codex's failed commands** never show as an error, because Codex handles them
@@ -580,7 +583,8 @@ locked`. The Settings window's Devices tab shows the same text. A write that
   after a failed check. It sends nothing about you or the device. **Upgrade to
   X.Y.Z...** asks first, then downloads, checks and sends the image the way
   `sidepulse firmware upgrade` does, and pauses that device's LEDs until 10
-  seconds after the transfer. When the check fails or a Dot's revision is
+  seconds after the transfer. If the device still reports its old version a
+  minute later, the upgrade is offered again. When the check fails or a Dot's revision is
   unknown, the item reads "Firmware update check unavailable", with the reason in
   its tooltip.
 - **Keep awake.** The app holds a macOS power assertion

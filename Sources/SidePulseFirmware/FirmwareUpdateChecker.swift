@@ -22,14 +22,9 @@ public final class FirmwareUpdateChecker {
     public func states(for devices: [String: FirmwareInfo]) -> [String: FirmwareUpdateState] {
         let targets = Set(devices.values.map(FirmwareTarget.init).filter { (try? $0.checkSupported()) != nil })
         if !targets.isEmpty, !targets.isSubset(of: checked) || clock() >= nextCheck {
-            do {
-                latest = try releases.latestVersions(for: targets)
-                failure = nil
-            } catch {
-                // A failed check must never call a device up to date.
-                latest = [:]
-                failure = ErrorText.describe(error)
-            }
+            let answer = releases.latestVersions(for: targets)
+            latest = answer.versions
+            failure = answer.failure.map(ErrorText.describe)
             checked = targets
             nextCheck = clock() + (failure == nil ? Self.successInterval : Self.failureInterval)
         }
@@ -40,8 +35,10 @@ public final class FirmwareUpdateChecker {
         let target = FirmwareTarget(info)
         do {
             try target.checkSupported()
-            if let failure { return .failed(message: failure) }
-            guard let version = latest[target] else { return .failed(message: "No release is available for \(target.name).") }
+            // Without an answer of its own, a device is never called up to date.
+            guard let version = latest[target] else {
+                return .failed(message: failure ?? "No release is available for \(target.name).")
+            }
             // An unreadable or newer installed version is not offered an image from here.
             let installed = try FirmwareVersion.key(info.version)
             return installed.lexicographicallyPrecedes(try FirmwareVersion.key(version)) ? .available(version: version) : .upToDate

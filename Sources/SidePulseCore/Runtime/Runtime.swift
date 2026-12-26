@@ -217,6 +217,7 @@ public final class SidePulseRuntime: @unchecked Sendable {
             }
             saveLatest(now: now)
             startTimers()
+            scheduleApprovalPoll()
             refreshLocked(now: now, checkSettings: false)
             DiagnosticsLog.shared.log("runtime: started (\(engine.statuses.count) statuses"
                 + "\(reconciled ? ", recovered from logs" : "")\(options.serveSocket ? ", socket \(paths.socketPath)" : "")"
@@ -388,6 +389,7 @@ public final class SidePulseRuntime: @unchecked Sendable {
             let decisions = self.codexApprovalLog.decisions(for: approvals)
             self.stateQueue.async {
                 self.approvalPollScheduled = false
+                guard self.running else { return }
                 // Every decision must reach the engine, not only the first that changes a row.
                 let changes = decisions.compactMap { self.engine.resolve($0.approval, $0.decision) }
                 if !changes.isEmpty { self.statusesChanged() }

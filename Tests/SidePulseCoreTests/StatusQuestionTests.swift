@@ -64,6 +64,40 @@ final class StatusQuestionTests: XCTestCase {
         }
     }
 
+    /// Regression: answering a question showed Working while a command still waited for approval.
+    func testAnsweringAQuestionBringsBackAnOpenCommandPrompt() {
+        for (provider, name) in [(HookProvider.claude, "AskUserQuestion"), (.codex, "request_user_input")] {
+            for questionFirst in [true, false] {
+                engine = StatusEngine()
+                let command = tool("Bash", command: "rm -rf build")
+                if questionFirst { send(provider, "PreToolUse", tool(name)) }
+                send(provider, "PreToolUse", command)
+                send(provider, "PermissionRequest", command)
+                if !questionFirst { send(provider, "PreToolUse", tool(name)) }
+                XCTAssertEqual(send(provider, "PostToolUse", tool(name)), .waitingForInput, "\(name) first: \(questionFirst)")
+                let row = engine.statuses["\(provider.rawValue):session:s"]
+                XCTAssertEqual([row?.eventName, row?.toolName], ["PermissionRequest", "Bash"])
+                XCTAssertEqual(send(provider, "PostToolUse", command), .working)
+            }
+        }
+    }
+
+    func testAntigravityQuestionStaysUpUntilTheModelRunsAgain() {
+        func send(_ event: String, _ tool: String = "") -> AgentMode? {
+            clock += 1
+            let payload = #"{"conversationId":"s","toolCall":{"name":"\#(tool)"}}"#
+            engine.ingest(provider: "antigravity", line: HookRuntime.makeRecord(
+                provider: .antigravity, event: event, payload: Data(payload.utf8), now: t0.addingTimeInterval(clock), origin: nil))
+            return mode(.antigravity)
+        }
+        XCTAssertEqual(send("PreToolUse", "ask_question"), .waitingForInput)
+        XCTAssertEqual(send("PreToolUse", "run_command"), .waitingForInput)
+        XCTAssertEqual(send("PostToolUse", "run_command"), .waitingForInput)
+        XCTAssertEqual(send("PostToolUse", "ask_question"), .working)
+        XCTAssertEqual(send("PreToolUse", "ask_question"), .waitingForInput)
+        XCTAssertEqual(send("PreInvocation"), .working, "a dismissed question must not stick")
+    }
+
     /// Regression: `/compact` in an idle session showed Working until the idle timeout.
     func testClaudeCompactionStartsNoTurn() {
         send(.claude, "UserPromptSubmit")
@@ -156,6 +190,35 @@ final class StatusQuestionTests: XCTestCase {
         XCTAssertNil(engine.resolve(waiting[1], decision))
         XCTAssertEqual(mode(.codex), .waitingForInput, "the first prompt is still open")
         XCTAssertEqual(engine.resolve(waiting[0], decision)?.mode, .toolRunning)
+    }
+
+    /// Regression: only a prompt that came after the command's kept the row on Ask.
+    func testAPromptWithoutACommandKeepsAsk() {
+        for patchFirst in [true, false] {
+            engine = StatusEngine()
+            if patchFirst { send(.codex, "PermissionRequest", tool("apply_patch")) }
+            send(.codex, "PreToolUse", approval()[0])
+            send(.codex, "PermissionRequest", approval()[1])
+            if !patchFirst { send(.codex, "PermissionRequest", tool("apply_patch")) }
+            engine.resolve(engine.codexApprovals[0], CodexDecision(approved: true, decidedAt: t0.addingTimeInterval(clock)))
+            XCTAssertEqual(mode(.codex), .waitingForInput, "patch first: \(patchFirst)")
+        }
+        engine = StatusEngine()
+        send(.codex, "PermissionRequest", tool("apply_patch"))
+        send(.codex, "PostToolUse", tool("apply_patch"))
+        send(.codex, "PreToolUse", approval()[0])
+        send(.codex, "PermissionRequest", approval()[1])
+        XCTAssertNotNil(engine.resolve(engine.codexApprovals[0], CodexDecision(approved: true, decidedAt: t0)))
+    }
+
+    /// Regression: a denied call was never closed, so a retry of the same command counted as ambiguous.
+    func testADeniedCommandCanBeAskedAgain() {
+        send(.codex, "PreToolUse", approval(call: "one")[0])
+        send(.codex, "PermissionRequest", approval()[1])
+        engine.resolve(engine.codexApprovals[0], CodexDecision(approved: false, decidedAt: t0.addingTimeInterval(clock)))
+        send(.codex, "PreToolUse", approval(call: "two")[0])
+        send(.codex, "PermissionRequest", approval()[1])
+        XCTAssertEqual(engine.codexApprovals.map(\.callID), ["two"])
     }
 
     func testUnmatchedPromptsAreLeftToTheHooks() {
