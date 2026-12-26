@@ -18,9 +18,11 @@ final class StatusModeClassifierTests: XCTestCase {
         XCTAssertNil(mode("Notification"))
         XCTAssertEqual(mode("PreToolUse"), .toolRunning)
         XCTAssertEqual(mode("PostToolUse"), .working)
-        for name in ["UserPromptSubmit", "PreCompact", "PostCompact", "SubagentStart"] {
+        for name in ["UserPromptSubmit", "PreInvocation", "PermissionResolved", "SubagentStart"] {
             XCTAssertEqual(mode(name), .working, name)
         }
+        XCTAssertNil(mode("PreCompact"))
+        XCTAssertNil(mode("PostCompact"))
         XCTAssertEqual(mode("Stop"), .completed)
         XCTAssertEqual(mode("SubagentStop"), .completed)
         XCTAssertEqual(mode("SessionEnd"), .completed)

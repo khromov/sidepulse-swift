@@ -95,6 +95,10 @@ public struct SidePulsePaths: Sendable, Equatable {
     /// OpenCode loads every `.js` file in `plugins/` without a config entry.
     public var openCodePluginFile: URL { openCodeConfigDir.appendingPathComponent("plugins/sidepulse.js") }
 
+    /// Shared by the Antigravity app, CLI and IDE.
+    public var antigravityConfigDir: URL { home.appendingPathComponent(".gemini/config", isDirectory: true) }
+    public var antigravityHooksFile: URL { antigravityConfigDir.appendingPathComponent("hooks.json") }
+
     public var launchAgentsDir: URL { home.appendingPathComponent("Library/LaunchAgents", isDirectory: true) }
     public func launchAgentPlist(label: String = SidePulseConstants.launchAgentLabel) -> URL {
         launchAgentsDir.appendingPathComponent("\(label).plist")

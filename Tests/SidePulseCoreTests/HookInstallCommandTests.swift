@@ -99,7 +99,8 @@ final class HookInstallCommandTests: XCTestCase {
             "/Applications/SidePulse.app/Contents/MacOS/sidepulse",
         ]
         for path in paths {
-            for provider in HookProvider.allCases {
+            // Antigravity's commands also name their event; see HookAntigravityTests.
+            for provider in HookProvider.allCases where provider != .antigravity {
                 let command = HookCommand.command(cliPath: path, provider: provider)
                 XCTAssertTrue(HookCommand.isCurrentStyleCommand(command), command)
                 XCTAssertFalse(HookInstallTestData.isPythonEra(command), command)

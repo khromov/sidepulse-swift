@@ -4,6 +4,7 @@ import Foundation
 public enum MenuText {
     public static let appName = "SidePulse"
     public static let agents = "Agents"
+    public static let acknowledgeDone = "Acknowledge Done"
     public static let noRecentSessions = "No recent sessions"
     public static let devices = "Devices"
     public static let noDevices = "No devices"

@@ -31,7 +31,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
         XCTAssertTrue(text.hasPrefix("// Managed by SidePulse: `sidepulse install opencode` rewrites this file"))
         XCTAssertTrue(text.contains("\n// sidepulse hook-log --provider opencode\n"))
         XCTAssertTrue(text.contains(#"const CLI = "/Users/o'brien \"q\"/back\\slash/\#u{E9}\u2028/sidepulse""#), text)
-        XCTAssertTrue(text.contains(#"spawn(CLI, ["hook-log", "--provider", "opencode"]"#))
+        XCTAssertTrue(text.contains(#"const HOOK = ["hook-log", "--provider", "opencode"]"#))
         XCTAssertEqual(OpenCodePluginInstaller.cliPath(in: text), cli)
         XCTAssertTrue(OpenCodePluginInstaller.isSidePulsePlugin(text))
         XCTAssertEqual(OpenCodePluginInstaller.installedEvents(in: text), HookProvider.opencode.events)
@@ -167,7 +167,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
         XCTAssertFalse(info.fullyInstalled)
         XCTAssertEqual(info.statusText, "Needs repair: the hooks call \(T.cli) (missing)")
         XCTAssertTrue(HookDoctor.renderText([info]).contains(
-            "  hooks: installed (14/14 events)\n  hook cli: \(T.cli) (missing); run 'sidepulse install opencode' to repair\n"))
+            "  hooks: installed (16/16 events)\n  hook cli: \(T.cli) (missing); run 'sidepulse install opencode' to repair\n"))
 
         let cli = try box.makeBundledCLI()
         let file = box.paths.openCodePluginFile
@@ -178,7 +178,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
         XCTAssertEqual(info.missingEvents, ["StopFailure"])
         XCTAssertEqual(info.error, OpenCodePluginInstaller.outdatedProblem)
         XCTAssertFalse(info.fullyInstalled)
-        XCTAssertTrue(HookDoctor.renderText([info]).contains("  hooks: partial (13/14)\n  missing events: StopFailure\n"))
+        XCTAssertTrue(HookDoctor.renderText([info]).contains("  hooks: partial (15/16)\n  missing events: StopFailure\n"))
 
         let sameEvents = OpenCodePluginInstaller.source(cliPath: cli)
             .replacingOccurrences(of: "Math.min(delay * 2, 30000)", with: "Math.min(delay * 2, 60000)")
@@ -189,7 +189,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
         XCTAssertEqual(info.error, OpenCodePluginInstaller.outdatedProblem, "a logic change keeps every event name")
         XCTAssertFalse(info.fullyInstalled)
         XCTAssertTrue(HookDoctor.renderText([info]).contains("  error: written by another SidePulse version; "
-            + "run 'sidepulse install opencode' to update it\n  hooks: installed (14/14 events)\n"))
+            + "run 'sidepulse install opencode' to update it\n  hooks: installed (16/16 events)\n"))
 
         try box.write(OpenCodePluginInstaller.source(cliPath: cli).replacingOccurrences(of: "const CLI = ", with: "const cli = "), to: file)
         info = HookDoctor.inspect(paths: box.paths, provider: .opencode)
@@ -243,6 +243,44 @@ final class HookInstallOpenCodeTests: XCTestCase {
         XCTAssertEqual(run.state["tools"], .array([.object(["name": .string("write")])]), "a tool's input is never kept")
     }
 
+    func testPluginReportsAnswersRenamesAndReplacedRuns() throws {
+        let box = try HookInstallSandbox()
+        let run = try runPlugin(box, events: [
+            #"{"id":"1","type":"session.created","data":{"sessionID":"ses_A"}}"#,
+            #"{"id":"2","type":"session.execution.started","data":{"sessionID":"ses_A"}}"#,
+            #"{"id":"3","type":"session.renamed","data":{"sessionID":"ses_A","title":"Fix the parser"}}"#,
+            #"{"id":"4","type":"permission.asked","data":{"id":"per_1","sessionID":"ses_A","action":"shell"}}"#,
+            #"{"id":"5","type":"form.created","data":{"form":{"id":"frm_1","sessionID":"ses_A","title":"Tea?"}}}"#,
+            #"{"id":"6","type":"permission.replied","data":{"requestID":"per_1","sessionID":"ses_A"}}"#,
+            #"{"id":"7","type":"permission.replied","data":{"requestID":"per_1","sessionID":"ses_A"}}"#,
+            #"{"id":"8","type":"form.replied","data":{"id":"frm_1","sessionID":"ses_A"}}"#,
+            #"{"id":"9","type":"session.execution.interrupted","data":{"sessionID":"ses_A","reason":"superseded"}}"#,
+            #"{"id":"10","type":"session.created","data":{"sessionID":"ses_B","parentID":"ses_A"}}"#,
+            #"{"id":"11","type":"session.renamed","data":{"sessionID":"ses_B","title":"Subtask"}}"#,
+            #"{"id":"12","type":"permission.asked","data":{"id":"per_2","sessionID":"ses_B","action":"read"}}"#,
+            #"{"id":"13","type":"session.deleted","data":{"sessionID":"ses_B"}}"#,
+            #"{"id":"14","type":"session.execution.interrupted","data":{"sessionID":"ses_A","reason":"user"}}"#,
+        ])
+        let names = try run.records.map { try XCTUnwrap(JSONValue.parse($0)["hook_event_name"]?.stringValue) }
+        XCTAssertEqual(names, ["SessionStart", "UserPromptSubmit", "SessionRenamed", "PermissionRequest", "PermissionRequest",
+                               "PermissionResolved", "PermissionRequest", "SubagentStop", "Interrupt"],
+                       "Ask is released once, after the last open prompt")
+        XCTAssertEqual(run.records[2], #"{"hook_event_name":"SessionRenamed","session_id":"ses_A","session_title":"Fix the parser"}"#)
+    }
+
+    /// Regression: `opencode run` exits right after its last event, which lost the records still queued.
+    func testPluginSendsQueuedRecordsWhenOpenCodeExits() throws {
+        let box = try HookInstallSandbox()
+        let run = try runPlugin(box, events: [
+            #"{"id":"1","type":"session.created","data":{"sessionID":"ses_A"}}"#,
+            #"{"id":"2","type":"session.execution.started","data":{"sessionID":"ses_A"}}"#,
+            #"{"id":"3","type":"session.execution.interrupted","data":{"sessionID":"ses_A","reason":"user"}}"#,
+        ], copies: ["a"], extraCLI: "sleep 0.3\n", exitAtOnce: true)
+        let names = try run.records.map { try XCTUnwrap(JSONValue.parse($0)["hook_event_name"]?.stringValue) }
+        XCTAssertEqual(names.suffix(3), ["SessionStart", "UserPromptSubmit", "Interrupt"])
+        XCTAssertLessThanOrEqual(names.count, 4, "only the record that was being sent may repeat")
+    }
+
     /// Regression: after OpenCode's event stream failed, the plugin never subscribed again and went silent.
     func testPluginResubscribesWhenTheEventStreamFails() throws {
         let box = try HookInstallSandbox()
@@ -291,7 +329,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
 
     /// Returns the records the fake CLI received, in order, without the origin fields, and the plugin's state.
     private func runPlugin(_ box: HookInstallSandbox, events: [String], copies: [String] = ["a", "b"],
-                           failAfter: Int? = nil, extraCLI: String = "") throws -> (records: [String], state: JSONValue) {
+                           failAfter: Int? = nil, extraCLI: String = "", exitAtOnce: Bool = false) throws -> (records: [String], state: JSONValue) {
         guard let runtime = Self.javaScriptRuntime() else { throw XCTSkip("neither bun nor node is installed") }
         let received = box.root.appendingPathComponent("received.txt")
         let cli = box.root.appendingPathComponent("fake cli")
@@ -300,7 +338,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
         let source = OpenCodePluginInstaller.source(cliPath: cli.path)
         for copy in copies { try box.write(source, to: box.root.appendingPathComponent("\(copy)/sidepulse.js")) }
         let config = #"{"copies":\#(JSONValue.array(copies.map(JSONValue.string)).serialized()),"#
-            + #""failAfter":\#(failAfter.map(String.init) ?? "null"),"events":["# + events.joined(separator: ",\n") + "]}"
+            + #""failAfter":\#(failAfter.map(String.init) ?? "null"),"exitAtOnce":\#(exitAtOnce),"events":["# + events.joined(separator: ",\n") + "]}"
         try box.write(config, to: box.root.appendingPathComponent("driver.json"))
         try box.write(Self.driver, to: box.root.appendingPathComponent("driver.mjs"))
         try box.write(#"{"type":"module"}"#, to: box.root.appendingPathComponent("package.json"))
@@ -347,7 +385,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
     /// partway, as OpenCode's does when a consumer falls behind.
     static let driver = """
     import { readFileSync, writeFileSync } from "node:fs"
-    const { copies, failAfter, events } = JSON.parse(readFileSync("driver.json", "utf8"))
+    const { copies, failAfter, exitAtOnce, events } = JSON.parse(readFileSync("driver.json", "utf8"))
     let finished = 0, subscriptions = 0
     const ctx = () => {
       let calls = 0
@@ -366,11 +404,12 @@ final class HookInstallOpenCodeTests: XCTestCase {
     const cleanups = await Promise.all(plugins.map((plugin) => plugin.default.setup(ctx())))
     const deadline = Date.now() + 20000
     const poll = setInterval(() => {
-      const state = globalThis.__sidepulseOpenCode2
-      if ((finished >= copies.length && state.queue.length === 0 && !state.running) || Date.now() > deadline) {
+      const state = globalThis.__sidepulseOpenCode3
+      if ((finished >= copies.length && (exitAtOnce || state.queue.length === 0 && !state.running)) || Date.now() > deadline) {
         clearInterval(poll)
         cleanups.forEach((cleanup) => cleanup())
         writeFileSync("state.json", JSON.stringify({ seen: [...state.seen], tools: [...state.tools.values()], subscriptions }))
+        if (exitAtOnce) process.exit(0)
       }
     }, 20)
     """

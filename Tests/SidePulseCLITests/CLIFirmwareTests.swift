@@ -1,7 +1,8 @@
 import Foundation
 import XCTest
 @testable import SidePulseCLI
-import SidePulseCore
+@testable import SidePulseFirmware
+@testable import SidePulseCore
 
 /// Writes the subset of ZIP that `ZipArchive` reads: no CRCs, since the package checksums cover the contents.
 enum TestZip {
@@ -58,20 +59,21 @@ final class CLIFirmwareTests: XCTestCase {
     }
 
     @discardableResult
-    private func makeDevice(_ name: String, _ model: DeviceModel, version: String = "1.0.5") -> URL {
+    private func makeDevice(_ name: String, _ model: DeviceModel, version: String = "1.0.5", revision: Int? = nil) -> URL {
         let device = mounts.appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: device, withIntermediateDirectories: true)
         let field = model == .dot ? "app_version" : "release_version"
-        try? (Data("\(field) \(version)\nserial SP-123\n".utf8) + Data(repeating: 0, count: 100))
+        try? (Data("\(field) \(version)\nserial SP-123\n\(revision.map { "board_revision \($0)\n" } ?? "")".utf8) + Data(repeating: 0, count: 100))
             .write(to: device.appendingPathComponent("STATUS.TXT"))
         return device
     }
 
-    static func packageFiles(_ model: DeviceModel = .pro, _ version: String = "1.1.0",
+    static func packageFiles(_ model: DeviceModel = .pro, _ version: String = "1.1.0", revision: Int = 2,
                              tamper: Bool = false) -> [(name: String, data: Data)] {
         var files: [(name: String, data: Data)] = [
             ("FIRMWARE.BIN", Data("encrypted firmware payload".utf8)),
-            ("README.txt", Data("\(model.productName) firmware update - version \(version)\nFor this model only.\n".utf8)),
+            ("README.txt", Data(("\(model.productName) firmware update - version \(version)\n"
+                + (model == .dot ? "For Dot hardware revision \(revision) only.\n" : "For this model only.\n")).utf8)),
             ("RELEASE_NOTES.txt", Data("# \(model.productName) \(version)\n".utf8)),
         ]
         let sums = files.map { "\(FirmwareChecksums.sha256($0.data))  \($0.name)\n" }.joined()
@@ -80,16 +82,21 @@ final class CLIFirmwareTests: XCTestCase {
         return files
     }
 
-    static func package(_ model: DeviceModel = .pro, _ version: String = "1.1.0", nested: Bool = true,
+    static func package(_ model: DeviceModel = .pro, _ version: String = "1.1.0", revision: Int = 2, nested: Bool = true,
                         tamper: Bool = false, extra: [(name: String, data: Data)] = []) -> Data {
-        let prefix = nested ? "sidepulse-\(model.rawValue)-\(version)-ota/" : ""
-        let files = packageFiles(model, version, tamper: tamper).map { (name: prefix + $0.name, data: $0.data) }
+        let name = FirmwarePackage.fileName(target: target(model, revision), version: version)
+        let prefix = nested ? name.dropLast(".zip".count) + "/" : ""
+        let files = packageFiles(model, version, revision: revision, tamper: tamper).map { (name: prefix + $0.name, data: $0.data) }
         return TestZip.make(files + extra)
     }
 
-    private func writePackage(_ model: DeviceModel = .pro, _ version: String = "1.1.0", tamper: Bool = false) -> URL {
-        let url = harness.root.appendingPathComponent(FirmwarePackage.fileName(model: model, version: version))
-        try? Self.package(model, version, tamper: tamper).write(to: url)
+    static func target(_ model: DeviceModel, _ revision: Int = 2) -> FirmwareTarget {
+        FirmwareTarget(model: model, boardRevision: model == .dot ? revision : nil)
+    }
+
+    private func writePackage(_ model: DeviceModel = .pro, _ version: String = "1.1.0", revision: Int = 2, tamper: Bool = false) -> URL {
+        let url = harness.root.appendingPathComponent(FirmwarePackage.fileName(target: Self.target(model, revision), version: version))
+        try? Self.package(model, version, revision: revision, tamper: tamper).write(to: url)
         return url
     }
 
@@ -103,9 +110,9 @@ final class CLIFirmwareTests: XCTestCase {
     // MARK: version
 
     func testVersionListsEveryDeviceAsTextAndJSON() throws {
-        makeDevice("PulseDot", .dot, version: "1.1.0")
+        makeDevice("PulseDot", .dot, version: "1.1.0", revision: 5)
         XCTAssertEqual(harness.run(["firmware", "version"]), ExitCode.ok)
-        XCTAssertEqual(harness.stdout.text, "SidePulse Dot: 1.1.0  (\(mounts.path)/PulseDot, serial SP-123)\n"
+        XCTAssertEqual(harness.stdout.text, "SidePulse Dot rev5: 1.1.0  (\(mounts.path)/PulseDot, serial SP-123)\n"
             + "SidePulse Pro: 1.0.5  (\(mounts.path)/SidePulse, serial SP-123)\n")
 
         let json = CLIHarness(variables: ["SIDEPULSE_MOUNT_ROOTS": mounts.path])
@@ -113,6 +120,7 @@ final class CLIFirmwareTests: XCTestCase {
         let rows = try XCTUnwrap(JSONValue.parse(json.stdout.text).arrayValue)
         XCTAssertEqual(rows.map { [$0["model"]?.stringValue, $0["version"]?.stringValue] },
                        [["SidePulse Dot", "1.1.0"], ["SidePulse Pro", "1.0.5"]])
+        XCTAssertEqual(rows.map { $0["board_revision"]?.intValue }, [5, nil])
         XCTAssertEqual(rows.first?["serial"]?.stringValue, "SP-123")
         XCTAssertEqual(rows.first?["device"]?.stringValue, mounts.appendingPathComponent("PulseDot").path)
     }
@@ -139,7 +147,8 @@ final class CLIFirmwareTests: XCTestCase {
     func testUsageErrors() {
         for arguments in [["firmware"], ["firmware", "flash"], ["firmware", "upgrade", "--json"],
                           ["firmware", "version", "--dry-run"], ["firmware", "version", "--file", "x.zip"],
-                          ["firmware", "upgrade", "--version", "1.1.0", "--file", "x.zip"]] {
+                          ["firmware", "upgrade", "--version", "1.1.0", "--file", "x.zip"],
+                          ["firmware", "version", "--all"], ["firmware", "upgrade", "--all", "--device", "/x"]] {
             let fresh = CLIHarness(variables: ["SIDEPULSE_MOUNT_ROOTS": mounts.path])
             XCTAssertEqual(fresh.run(arguments), ExitCode.usage, "\(arguments)")
             XCTAssertTrue(fresh.stderr.text.hasPrefix("usage: sidepulse firmware"), fresh.stderr.text)
@@ -157,7 +166,7 @@ final class CLIFirmwareTests: XCTestCase {
     func testMultipleDevicesNeedSelectionBeforeDownloading() {
         makeDevice("PulseDot", .dot)
         XCTAssertEqual(harness.run(["firmware", "upgrade"]), ExitCode.failure)
-        XCTAssertTrue(harness.stderr.text.contains("Select one with --device:\n  \(mounts.path)/PulseDot"), harness.stderr.text)
+        XCTAssertTrue(harness.stderr.text.contains("Select one with --device or upgrade all with --all:\n  \(mounts.path)/PulseDot (SidePulse Dot (revision unknown))"), harness.stderr.text)
         XCTAssertFalse(harness.stderr.text.contains("unexpected download"))
     }
 
@@ -186,7 +195,7 @@ final class CLIFirmwareTests: XCTestCase {
 
     func testWrongModelOrCorruptPackageNeverWrites() {
         XCTAssertEqual(upgrade(writePackage(.dot)), ExitCode.failure)
-        XCTAssertTrue(harness.stderr.text.contains("This ZIP is for SidePulse Dot, but the device is SidePulse Pro."))
+        XCTAssertTrue(harness.stderr.text.contains("This firmware is for SidePulse Dot rev2, but the device is SidePulse Pro."))
         XCTAssertEqual(upgrade(writePackage(tamper: true)), ExitCode.failure)
         XCTAssertTrue(harness.stderr.text.contains("Firmware checksum mismatch: FIRMWARE.BIN."), harness.stderr.text)
         XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
@@ -229,12 +238,193 @@ final class CLIFirmwareTests: XCTestCase {
         XCTAssertFalse(harness.stdout.text.contains("transferred"))
     }
 
+    // MARK: Dot hardware revisions
+
+    func testADotGetsOnlyItsOwnRevision() throws {
+        let dot = makeDevice("PulseDot", .dot, revision: 5)
+        func upgrade(_ package: URL) -> Int32 {
+            harness.run(["firmware", "upgrade", "--device", dot.path, "--file", package.path])
+        }
+        XCTAssertEqual(upgrade(writePackage(.dot, revision: 2)), ExitCode.failure)
+        XCTAssertTrue(harness.stderr.text.contains("This firmware is for SidePulse Dot rev2, but the device is SidePulse Dot rev5."),
+                      harness.stderr.text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dot.appendingPathComponent("FIRMWARE.BIN").path))
+        XCTAssertEqual(upgrade(writePackage(.dot, revision: 5)), ExitCode.ok, harness.stderr.text)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dot.appendingPathComponent("FIRMWARE.BIN").path))
+    }
+
+    /// Regression: any Dot got the newest unsuffixed ZIP, all of which are for revision 2.
+    func testAnUnverifiedDotIsLeftAlone() {
+        for (revision, message) in [(nil, "Cannot verify the Dot's hardware revision"),
+                                    (3, "Firmware updates are not supported for SidePulse Dot rev3.")] as [(Int?, String)] {
+            let dot = makeDevice("PulseDot", .dot, revision: revision)
+            harness.env.download = { url, _ in XCTFail("downloaded \(url)"); return Data() }
+            XCTAssertEqual(harness.run(["firmware", "upgrade", "--device", dot.path]), ExitCode.failure)
+            XCTAssertTrue(harness.stderr.text.contains(message), harness.stderr.text)
+        }
+    }
+
+    func testUnsuffixedDotZIPsAreKnownRev2Ones() throws {
+        let digest = try XCTUnwrap(FirmwarePackage.legacyRev2Digests["1.1.17"])
+        let legacy = "sidepulse-dot-1.1.17-ota.zip"
+        func name(_ revision: Int, _ checksums: [String: String]) throws -> String? {
+            try Self.target(.dot, revision).packageName(release: "1.1.17", checksums: checksums)
+        }
+        XCTAssertEqual(try name(2, [legacy: digest]), legacy)
+        XCTAssertNil(try name(5, [legacy: digest]))
+        XCTAssertNil(try name(2, [legacy: String(repeating: "0", count: 64)]))
+        let both = [legacy: digest, "sidepulse-dot-1.1.17-rev2-ota.zip": "a", "sidepulse-dot-1.1.17-rev5-ota.zip": "b"]
+        XCTAssertEqual(try name(2, both), "sidepulse-dot-1.1.17-rev2-ota.zip")
+        XCTAssertEqual(try name(5, both), "sidepulse-dot-1.1.17-rev5-ota.zip")
+
+        XCTAssertThrowsError(try FirmwarePackage.read(Self.package(.dot, nested: false), fileName: "sidepulse-dot-1.1.0-ota.zip")) {
+            XCTAssertEqual($0 as? FirmwareError,
+                           FirmwareError("Cannot verify which Dot hardware revision this ZIP is for. Use a rev2 or rev5 package."))
+        }
+        XCTAssertThrowsError(try FirmwarePackage.read(Self.package(.dot, revision: 2, nested: false),
+                                                      fileName: "sidepulse-dot-1.1.0-rev5-ota.zip"), "the README names revision 2")
+        XCTAssertThrowsError(try FirmwarePackage.read(Self.package(), fileName: "sidepulse-pro-1.1.0-rev2-ota.zip"))
+    }
+
+    // MARK: --all
+
+    func testUpgradeAllContinuesPastAFailure() throws {
+        let dot = makeDevice("PulseDot", .dot)
+        let data = Self.package()
+        harness.env.download = { url, _ in
+            if url.host == "api.github.com" { return Data(#"[{"name":"v1.1.0","type":"dir"}]"#.utf8) }
+            return url.lastPathComponent == "SHA256SUMS.txt"
+                ? Data("\(FirmwareChecksums.sha256(data))  sidepulse-pro-1.1.0-ota.zip\n".utf8) : data
+        }
+        XCTAssertEqual(harness.run(["firmware", "upgrade", "--all"]), ExitCode.failure)
+        XCTAssertTrue(harness.stderr.text.contains("sidepulse firmware: \(dot.path): Cannot verify the Dot's hardware revision"),
+                      harness.stderr.text)
+        XCTAssertEqual(try Data(contentsOf: image), Data("encrypted firmware payload".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dot.appendingPathComponent("FIRMWARE.BIN").path))
+    }
+
+    // MARK: The app's update check
+
+    func testCheckerRemembersAnswersAndNeverGuesses() {
+        var requests = 0, offline = false, now = 0.0
+        let checker = FirmwareUpdateChecker(releases: FirmwareReleases(download: { url, _ in
+            requests += 1
+            if offline { throw URLError(.notConnectedToInternet) }
+            if url.host == "api.github.com" { return Data(#"[{"name":"v1.1.18","type":"dir"}]"#.utf8) }
+            return Data("\(String(repeating: "0", count: 64))  sidepulse-pro-1.1.18-ota.zip\n".utf8)
+        }), clock: { now })
+        func pro(_ version: String) -> FirmwareInfo { FirmwareInfo(model: .pro, version: version, serial: "SP-1") }
+
+        XCTAssertEqual(checker.states(for: ["a": pro("1.1.0"), "b": pro("1.1.18"), "c": pro("1.2.0")]),
+                       ["a": .available(version: "1.1.18"), "b": .upToDate, "c": .upToDate])
+        XCTAssertEqual(requests, 2)
+        now = 6 * 3600 - 1
+        _ = checker.states(for: ["a": pro("1.1.0")])
+        XCTAssertEqual(requests, 2, "an answer lasts six hours")
+
+        // A new model needs its own answer; one with no release is not up to date.
+        let dot = FirmwareInfo(model: .dot, version: "1.1.0", serial: "SPD-1", boardRevision: 5)
+        XCTAssertEqual(checker.states(for: ["d": dot]), ["d": .failed(message: "No release is available for SidePulse Dot rev5.")])
+        XCTAssertEqual(requests, 4)
+
+        offline = true
+        now += 6 * 3600
+        guard case .failed? = checker.states(for: ["a": pro("1.1.0")])["a"] else { return XCTFail("offline is not up to date") }
+        XCTAssertEqual(requests, 5)
+        now += 299
+        _ = checker.states(for: ["a": pro("1.1.0")])
+        XCTAssertEqual(requests, 5)
+        offline = false
+        now += 1
+        XCTAssertEqual(checker.states(for: ["a": pro("1.1.0")]), ["a": .available(version: "1.1.18")])
+
+        let unverified = FirmwareInfo(model: .dot, version: "1.1.0", serial: "SPD-1")
+        let before = requests
+        guard case .failed? = checker.states(for: ["d": unverified])["d"] else { return XCTFail("revision unknown") }
+        XCTAssertEqual(requests, before, "nothing to look up")
+    }
+
+    /// Regression: one unreachable older release hid the answers already found.
+    func testCheckerKeepsAnswersFoundBeforeAFailure() {
+        let checker = FirmwareUpdateChecker(releases: FirmwareReleases(download: { url, _ in
+            if url.host == "api.github.com" { return Data(#"[{"name":"v1.1.18","type":"dir"},{"name":"v1.1.17","type":"dir"}]"#.utf8) }
+            if url.path.contains("1.1.17") { throw URLError(.timedOut) }
+            return Data("\(String(repeating: "0", count: 64))  sidepulse-pro-1.1.18-ota.zip\n".utf8)
+        }), clock: { 0 })
+        let states = checker.states(for: ["pro": FirmwareInfo(model: .pro, version: "1.1.0", serial: "a"),
+                                          "dot": FirmwareInfo(model: .dot, version: "1.1.0", serial: "b", boardRevision: 5)])
+        XCTAssertEqual(states["pro"], .available(version: "1.1.18"))
+        guard case .failed(let message)? = states["dot"] else { return XCTFail("\(states)") }
+        XCTAssertTrue(message.hasPrefix("Could not download"), message)
+    }
+
+    // MARK: The app's upgrade
+
+    /// Regression: the LEDs also paused for 10 seconds when nothing had been sent.
+    func testLEDsPauseOnlyForAnImageThatWasSent() throws {
+        let data = Self.package()
+        let sums = Data("\(FirmwareChecksums.sha256(data))  sidepulse-pro-1.1.0-ota.zip\n".utf8)
+        let info = try FirmwareInfo.read(volume: pro)
+        func run(info: FirmwareInfo, offline: Bool = false, canHold: Bool = true) -> (steps: [String], error: String?) {
+            var steps: [String] = []
+            let install = FirmwareInstall(
+                releases: FirmwareReleases(download: { url, _ in
+                    if offline { throw URLError(.notConnectedToInternet) }
+                    return url.lastPathComponent == "SHA256SUMS.txt" ? sums : data
+                }),
+                hold: { steps.append("hold"); return canHold }, release: { steps.append("release \(Int($0))") })
+            do { try install.run(version: "1.1.0", on: pro, info: info) } catch { return (steps, ErrorText.describe(error)) }
+            return (steps, nil)
+        }
+        XCTAssertEqual(run(info: info, offline: true).steps, [], "a failed download never touches the device")
+        var newer = info
+        newer.version = "1.1.0"
+        XCTAssertEqual(run(info: newer).steps, [])
+        XCTAssertEqual(run(info: info, canHold: false).steps, ["hold", "release 0"])
+        var other = info
+        other.serial = "SP-OTHER"
+        let changed = run(info: other)
+        XCTAssertEqual(changed.steps, ["hold", "release 0"])
+        XCTAssertEqual(changed.error, "The connected device changed. Run the upgrade again.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
+
+        let sent = run(info: info)
+        XCTAssertNil(sent.error)
+        XCTAssertEqual(sent.steps, ["hold", "release 10"])
+        XCTAssertEqual(try Data(contentsOf: image), Data("encrypted firmware payload".utf8))
+    }
+
+    /// Regression: an upgrade that did not take was never offered again.
+    func testAnUpgradeThatDidNotTakeIsOfferedAgain() {
+        let old = FirmwareInfo(model: .pro, version: "1.1.17", serial: "SP-1")
+        var upgraded = old
+        upgraded.version = "1.1.18"
+        let offer = ["d": FirmwareUpdateState.available(version: "1.1.18")]
+        let sent = ["d": FirmwareUpdateState.transferred(version: "1.1.18")]
+        var results = FirmwareInstallResults()
+        results.record(.installing(version: "1.1.18"), for: "d", info: old, now: 0)
+        results.expire(devices: [:], now: 100_000)
+        XCTAssertEqual(results.states(over: offer), ["d": .installing(version: "1.1.18")], "a transfer has no time limit")
+
+        results.record(.transferred(version: "1.1.18"), for: "d", info: old, now: 100)
+        results.expire(devices: ["d": old], now: 159)
+        XCTAssertEqual(results.states(over: offer), sent)
+        results.expire(devices: [:], now: 159)
+        XCTAssertEqual(results.states(over: offer), sent, "it restarts")
+        results.expire(devices: ["d": old], now: 160)
+        XCTAssertEqual(results.states(over: offer), offer)
+
+        results.record(.transferred(version: "1.1.18"), for: "d", info: old, now: 100)
+        results.expire(devices: ["d": upgraded], now: 101)
+        XCTAssertEqual(results.states(over: ["d": .upToDate]), ["d": .upToDate])
+    }
+
     // MARK: Package verification
 
     func testFlatNestedStoredAndDeflatedPackagesAreAccepted() throws {
         for nested in [true, false] {
             let package = try FirmwarePackage.read(Self.package(nested: nested), fileName: "sidepulse-pro-1.1.0-ota.zip")
-            XCTAssertEqual(package, FirmwarePackage(model: .pro, version: "1.1.0", payload: Data("encrypted firmware payload".utf8)))
+            XCTAssertEqual(package, FirmwarePackage(target: FirmwareTarget(model: .pro), version: "1.1.0", payload: Data("encrypted firmware payload".utf8)))
         }
         let stored = TestZip.make(Self.packageFiles(), deflate: false)
         XCTAssertEqual(try FirmwarePackage.read(stored, fileName: "sidepulse-pro-1.1.0-ota.zip").version, "1.1.0")
@@ -251,7 +441,7 @@ final class CLIFirmwareTests: XCTestCase {
     }
 
     func testRenamedModelOrVersionIsRefused() {
-        for name in ["sidepulse-dot-1.1.0-ota.zip", "sidepulse-pro-2.0.0-ota.zip"] {
+        for name in ["sidepulse-dot-1.1.0-rev2-ota.zip", "sidepulse-pro-2.0.0-ota.zip"] {
             XCTAssertThrowsError(try FirmwarePackage.read(Self.package(nested: false), fileName: name), name) {
                 XCTAssertEqual($0 as? FirmwareError,
                                FirmwareError("Firmware package model or version does not match its filename."))
@@ -296,18 +486,18 @@ final class CLIFirmwareTests: XCTestCase {
             requested.append(url.absoluteString)
             if url.host == "api.github.com" { return Data(#"[{"name":"v1.2.0","type":"dir"},{"name":"v1.1.0","type":"dir"}]"#.utf8) }
             if url.path.hasSuffix("/v1.2.0/SHA256SUMS.txt") { return Data("\(String(repeating: "0", count: 64))  sidepulse-pro-1.2.0-ota.zip\n".utf8) }
-            if url.path.hasSuffix("/v1.1.0/SHA256SUMS.txt") { return Data("\(FirmwareChecksums.sha256(data))  sidepulse-dot-1.1.0-ota.zip\n".utf8) }
+            if url.path.hasSuffix("/v1.1.0/SHA256SUMS.txt") { return Data("\(FirmwareChecksums.sha256(data))  sidepulse-dot-1.1.0-rev2-ota.zip\n".utf8) }
             return data
         })
-        XCTAssertEqual(try releases.loadPackage(model: .dot, version: nil, file: nil).version, "1.1.0")
-        XCTAssertEqual(requested.last, "\(FirmwareReleases.downloadRoot)/v1.1.0/sidepulse-dot-1.1.0-ota.zip")
+        XCTAssertEqual(try releases.loadPackage(target: FirmwareTarget(model: .dot, boardRevision: 2), version: nil, file: nil).version, "1.1.0")
+        XCTAssertEqual(requested.last, "\(FirmwareReleases.downloadRoot)/v1.1.0/sidepulse-dot-1.1.0-rev2-ota.zip")
     }
 
     func testRequestedVersionNeverFallsBackToAnotherRelease() {
         var downloads = 0
         let releases = FirmwareReleases(download: { _, _ in downloads += 1; return Data() })
-        XCTAssertThrowsError(try releases.loadPackage(model: .dot, version: "1.2", file: nil)) {
-            XCTAssertEqual($0 as? FirmwareError, FirmwareError("No published SidePulse Dot firmware package found for 1.2.0."))
+        XCTAssertThrowsError(try releases.loadPackage(target: FirmwareTarget(model: .dot, boardRevision: 2), version: "1.2", file: nil)) {
+            XCTAssertEqual($0 as? FirmwareError, FirmwareError("No published SidePulse Dot rev2 firmware package found for 1.2.0."))
         }
         XCTAssertEqual(downloads, 1)
     }
@@ -317,11 +507,11 @@ final class CLIFirmwareTests: XCTestCase {
         let sums = Data("\(FirmwareChecksums.sha256(data))  sidepulse-pro-1.1.0-ota.zip\n".utf8)
         var urls: [URL] = []
         let good = FirmwareReleases(download: { url, _ in urls.append(url); return url.lastPathComponent == "SHA256SUMS.txt" ? sums : data })
-        XCTAssertEqual(try good.loadPackage(model: .pro, version: "v1.1", file: nil).version, "1.1.0")
+        XCTAssertEqual(try good.loadPackage(target: FirmwareTarget(model: .pro), version: "v1.1", file: nil).version, "1.1.0")
         XCTAssertEqual(urls.first?.absoluteString, "\(FirmwareReleases.downloadRoot)/v1.1.0/SHA256SUMS.txt")
 
         let corrupt = FirmwareReleases(download: { url, _ in url.lastPathComponent == "SHA256SUMS.txt" ? sums : data + Data([0]) })
-        XCTAssertThrowsError(try corrupt.loadPackage(model: .pro, version: "1.1.0", file: nil)) {
+        XCTAssertThrowsError(try corrupt.loadPackage(target: FirmwareTarget(model: .pro), version: "1.1.0", file: nil)) {
             XCTAssertEqual($0 as? FirmwareError, FirmwareError("Firmware checksum mismatch: sidepulse-pro-1.1.0-ota.zip."))
         }
     }
@@ -336,12 +526,12 @@ final class CLIFirmwareTests: XCTestCase {
 
     func testOversizedDownloadsAndInvalidVersionsAreRefused() {
         let releases = FirmwareReleases(download: { _, limit in Data(count: limit + 1) })
-        XCTAssertThrowsError(try releases.loadPackage(model: .pro, version: "1.1.0", file: nil)) {
+        XCTAssertThrowsError(try releases.loadPackage(target: FirmwareTarget(model: .pro), version: "1.1.0", file: nil)) {
             XCTAssertEqual($0 as? FirmwareError, FirmwareError("Firmware download exceeds the size limit."))
         }
         let untouched = FirmwareReleases(download: { url, _ in XCTFail("downloaded \(url)"); return Data() })
         for version in ["../other", "1", "1.2.3.4", "１.２.３"] {
-            XCTAssertThrowsError(try untouched.loadPackage(model: .pro, version: version, file: nil), version)
+            XCTAssertThrowsError(try untouched.loadPackage(target: FirmwareTarget(model: .pro), version: version, file: nil), version)
         }
     }
 }

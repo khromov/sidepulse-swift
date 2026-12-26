@@ -1,13 +1,13 @@
 import Darwin
 import Foundation
 
-/// Runs inside every agent hook, so it never throws, never blocks for long, always returns 0 and never
-/// writes to stdout (Claude injects hook stdout into the model context).
+/// Runs inside every agent hook, so it never throws, never blocks for long and always returns 0. It writes to
+/// stdout only for Antigravity, which requires a reply (Claude injects hook stdout into the model context).
 public enum HookRuntime {
     public static func run(arguments: [String], stdin: Data, environment: [String: String],
                            paths: SidePulsePaths, now: Date = Date()) -> Int32 {
         guard let provider = providerArgument(arguments) else { return 0 }
-        let record = makeRecord(provider: provider, payload: stdin, now: now,
+        let record = makeRecord(provider: provider, event: argument("--event", in: arguments), payload: stdin, now: now,
                                 origin: OriginDetector.detect(provider: provider, environment: environment))
         // A payload without an event name, such as a hand-run command with no input, carries no status.
         guard record["hook_event_name"] != nil else { return 0 }
@@ -27,8 +27,19 @@ public enum HookRuntime {
 
     public static func runFromProcess(arguments: [String]) -> Int32 {
         let environment = ProcessInfo.processInfo.environment
-        return run(arguments: arguments, stdin: readStandardInput(), environment: environment,
-                   paths: SidePulsePaths(environment: environment))
+        let status = run(arguments: arguments, stdin: readStandardInput(), environment: environment,
+                         paths: SidePulsePaths(environment: environment))
+        if let reply = reply(arguments: arguments) {
+            signal(SIGPIPE, SIG_IGN)
+            _ = FileUtil.writeAll(STDOUT_FILENO, Data((reply + "\n").utf8))
+        }
+        return status
+    }
+
+    /// Given even for input that could not be read, so a broken payload never blocks Antigravity's tool call.
+    public static func reply(arguments: [String]) -> String? {
+        guard providerArgument(arguments) == .antigravity else { return nil }
+        return AntigravityHook.reply(event: argument("--event", in: arguments))
     }
 
     /// Agents write the payload at once and close stdin, so this only stops a writer that never closes from
@@ -65,17 +76,21 @@ public enum HookRuntime {
 
     /// Python-era hook commands also pass `--log PATH` / `--event E`, so every other argument is ignored.
     public static func providerArgument(_ arguments: [String]) -> HookProvider? {
+        argument("--provider", in: arguments)
+            .flatMap { HookProvider(rawValue: $0.trimmingCharacters(in: .whitespaces).lowercased()) }
+    }
+
+    private static func argument(_ name: String, in arguments: [String]) -> String? {
         var value: String?
         var remaining = arguments.makeIterator()
         while let argument = remaining.next() {
-            if argument == "--provider" {
+            if argument == name {
                 value = remaining.next()
-            } else if argument.hasPrefix("--provider=") {
-                value = String(argument.dropFirst("--provider=".count))
+            } else if argument.hasPrefix(name + "=") {
+                value = String(argument.dropFirst(name.count + 1))
             }
         }
-        guard let value else { return nil }
-        return HookProvider(rawValue: value.trimmingCharacters(in: .whitespaces).lowercased())
+        return value
     }
 
     public static func eventSocketDisabled(_ environment: [String: String]) -> Bool {
@@ -87,7 +102,8 @@ public enum HookRuntime {
 
     /// Every field is length-capped so a hostile payload can never produce an oversized record; an origin in the
     /// payload, such as the OpenCode plugin's, wins over the detected one.
-    public static func makeRecord(provider: HookProvider, payload: Data, now: Date, origin: String?) -> JSONObject {
+    public static func makeRecord(provider: HookProvider, event: String? = nil, payload: Data, now: Date,
+                                  origin: String?) -> JSONObject {
         var record = JSONObject()
         record["logged_at"] = .string(TimeFormat.iso8601Millis(now))
 
@@ -106,6 +122,10 @@ public enum HookRuntime {
         }
         if provider == .codex, case .object(let inner)? = raw["event"], raw["hook_event_name"] == nil {
             raw = inner
+        }
+        if provider == .antigravity {
+            guard let normalized = AntigravityHook.normalized(raw, event: event) else { return record }
+            raw = normalized
         }
 
         func scalar(_ key: String, limit: Int = defaultFieldLimit) -> JSONValue? {
@@ -130,7 +150,7 @@ public enum HookRuntime {
             switch response {
             case .object(let object):
                 var kept = JSONObject()
-                for key in ["interrupted", "success", "exit_code"] {
+                for key in ["interrupted", "success", "exit_code", "accepted"] {
                     if let value = object[key].flatMap({ bounded($0, limit: defaultFieldLimit) }) { kept[key] = value }
                 }
                 if !kept.isEmpty { record["tool_response"] = .object(kept) }
@@ -149,6 +169,15 @@ public enum HookRuntime {
         record["error_details"] = scalar("error_details", limit: 500)
         if let ids = backgroundTaskIDs(raw["background_tasks"]) {
             record["background_task_ids"] = .array(ids.map(JSONValue.string))
+        }
+
+        record["session_title"] = scalar("session_title")
+        if raw["fully_idle"] == .bool(false) { record["fully_idle"] = .bool(false) }
+        if provider == .codex {
+            record["turn_id"] = scalar("turn_id")
+            record["tool_use_id"] = scalar("tool_use_id")
+            if CodexTranscript.isInternalSession(raw) { record["internal_session"] = .bool(true) }
+            if CodexTranscript.hasPendingPlan(raw) { record["plan_review"] = .bool(true) }
         }
 
         record["agent_origin"] = scalar("agent_origin") ?? origin.map(JSONValue.string)

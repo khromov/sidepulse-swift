@@ -93,10 +93,20 @@ public enum LedProgram {
         Int((Double(clampBrightness(brightness)) / 255 * 100).rounded(.toNearestOrEven))
     }
 
-    /// Built-in animations never set their own brightness (a test checks), so dimming is one prepended line.
+    /// A program's own brightness lines, such as Neon's, are scaled by the device's; any other program gets one
+    /// prepended line.
     public static func applyBrightness(_ program: String, _ brightness: Int) -> String {
         let value = clampBrightness(brightness)
-        return value >= 255 ? program : "brightness \(value)\n\(program)"
+        guard value < 255 else { return program }
+        var scaledAny = false
+        let lines = program.components(separatedBy: "\n").map { line -> String in
+            let words = line.split(separator: " ")
+            guard words.count == 2, words[0].lowercased() == "brightness", let authored = Int(words[1]) else { return line }
+            scaledAny = true
+            let scaled = Double(clampBrightness(authored) * value) / 255
+            return "brightness \(Int(scaled.rounded(.toNearestOrEven)))"
+        }
+        return scaledAny ? lines.joined(separator: "\n") : "brightness \(value)\n\(program)"
     }
 
     public static func program(animationID: String, ledCount: Int, brightness: Int) throws -> String {

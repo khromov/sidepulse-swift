@@ -39,6 +39,8 @@ public enum OriginDetector {
         case (.codex, .vscode): return "Codex in VS Code"
         // The OpenCode plugin always sends its own origin, so this only labels hand-run hooks.
         case (.opencode, _): return "OpenCode"
+        // So does an Antigravity payload, by its transcript's directory.
+        case (.antigravity, _): return "Antigravity"
         }
     }
 
@@ -47,6 +49,7 @@ public enum OriginDetector {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .opencode: return "OpenCode"
+        case .antigravity: return "Antigravity"
         }
     }
 

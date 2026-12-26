@@ -1,7 +1,7 @@
 # sidepulse-swift
 
 A lightweight replacement for the official Python [`sidepulse`](https://github.com/inteliwear/sidepulse) project.
-macOS-native CLI and app with support for status notifications for Claude Code, Codex and OpenCode for SidePulse LEDs:
+macOS-native CLI and app with support for status notifications for Claude Code, Codex, OpenCode and Antigravity for SidePulse LEDs:
 
 - **SidePulse Pro**: an 8-LED device for the MacBook Pro SD card slot.
 - **SidePulse Dot**: a 2-LED USB-C device.
@@ -33,10 +33,11 @@ Both mount as FAT volumes. You drive the LEDs by writing a small program to
 
 ### Differences from the Python version
 
-- **Claude Code, Codex and OpenCode.** Hooks are installed into
-  `~/.claude/settings.json` and `~/.codex/config.toml`, and Codex hooks are
-  marked trusted automatically. OpenCode, which the Python version does not
-  hook, gets a SidePulse plugin (see [How hooks work](#how-hooks-work)).
+- **Claude Code, Codex, OpenCode and Antigravity.** Hooks are installed into
+  `~/.claude/settings.json`, `~/.codex/config.toml` and
+  `~/.gemini/config/hooks.json`, and Codex hooks are marked trusted
+  automatically. OpenCode gets a SidePulse plugin of its own, not the Python
+  version's (see [How hooks work](#how-hooks-work)).
 - **No Python.** It ships as one app bundle containing the menu-bar app and the
   CLI. Its only third-party dependency is [Sparkle](https://sparkle-project.org),
   which the menu-bar app uses for updates. The agent hook runs the native CLI
@@ -58,7 +59,9 @@ sleep helper and the Lid Open animations, status history and charts, audit and
 decision-log export, the virtual SidePulse Notch device, WASM previews, the
 custom animation editor and profile import/export, transcript fallback
 monitoring, terminal resume/focus from session rows, `sidepulse update` (the
-release app updates itself instead), and Cursor, Grok and Junie support.
+release app updates itself instead), hiding a Dot's drive or making a drive
+read-only (`sidepulse storage`), and support for Cursor, Grok, Junie, T3 Code,
+Herdr and terminal status codes (OSC 7501).
 
 ## Requirements
 
@@ -140,12 +143,12 @@ with `scripts/install.sh` does not, so upgrade it by running the script again.
 ### What `sidepulse setup` does
 
 ```sh
-sidepulse setup [claude|codex|opencode|all]... [--no-app] [--dry-run] [--no-trust]
+sidepulse setup [claude|codex|opencode|antigravity|all]... [--no-app] [--dry-run] [--no-trust]
 ```
 
 1. **Installs hooks** for every agent that looks installed (`~/.claude`,
-   `~/.codex`, and for OpenCode its config directory or an `opencode` binary in
-   `~/.opencode/bin` or on `PATH`), or only for the providers you name. The
+   `~/.codex`, `~/.gemini/config` for Antigravity, and for OpenCode its config
+   directory or an `opencode` binary in `~/.opencode/bin` or on `PATH`), or only for the providers you name. The
    same edit removes Python-era SidePulse hooks: those that call `hook_entry.py`
    or `hook-log --provider`, plus Codex `# >>> agent-monitor hooks >>>` blocks.
    It also marks the Codex hooks trusted (skip with `--no-trust`).
@@ -212,7 +215,7 @@ for `leds` without `--once`. An option that takes a value never takes the next
 | `leds`      | Mirror agent status to the LEDs (headless)                                     |
 | `run`       | Run the headless SidePulse runtime in the foreground (`leds` without `--once`) |
 | `firmware`  | Show or upgrade the firmware of a SidePulse device                             |
-| `install`   | Install agent hooks (Claude Code, Codex, OpenCode)                             |
+| `install`   | Install agent hooks (Claude Code, Codex, OpenCode, Antigravity)                |
 | `uninstall` | Remove agent hooks                                                             |
 | `doctor`    | Check hook installation and the app                                            |
 | `app`       | Start, stop or inspect the menu-bar app                                        |
@@ -220,7 +223,7 @@ for `leds` without `--once`. An option that takes a value never takes the next
 | `version`   | Print the version                                                              |
 | `help`      | Show help for sidepulse or one command                                         |
 
-**`sidepulse setup [claude|codex|opencode|all]... [--no-app] [--dry-run] [--no-trust]`**
+**`sidepulse setup [claude|codex|opencode|antigravity|all]... [--no-app] [--dry-run] [--no-trust]`**
 
 - `--no-app`: only install hooks. Do not install or start the menu-bar app.
 - `--dry-run`: show what would change without changing anything.
@@ -267,23 +270,33 @@ Ctrl-C in its terminal or 'kill N', or use 'sidepulse leds --once'.`
 **`sidepulse run [--dry-run] [--interval SECONDS]`**
 The same as `sidepulse leds` without `--once`.
 
-**`sidepulse firmware version|upgrade [--device PATH] [--json] [--version VERSION | --file ZIP] [--dry-run]`**
+**`sidepulse firmware version|upgrade [--device PATH] [--json] [--version VERSION | --file ZIP] [--all] [--dry-run]`**
 `version` prints each device's model, firmware and serial from its
-`STATUS.TXT`, for example `SidePulse Dot: 1.1.14  (/Volumes/PulseDot, serial
+`STATUS.TXT`, for example `SidePulse Dot rev2: 1.1.14  (/Volumes/PulseDot, serial
 SPD-000248)`. Volumes whose `STATUS.TXT` names no SidePulse model are skipped.
 `STATUS.TXT` is read past the macOS cache, so a version installed since the
 volume was mounted shows without reconnecting.
 
-`upgrade` installs the newest firmware for the device's model published in the
+**A Dot's hardware revision matters:** rev2 and rev5 need different firmware,
+even under the same version number. SidePulse takes the revision from
+`STATUS.TXT`, from the list of builds made before the Dot reported it, and by
+asking the Dot over USB (firmware after 1.1.14 answers; the request changes
+nothing). If these disagree or none of them knows, it shows `(revision unknown)`
+and `upgrade` leaves the Dot alone.
+
+`upgrade` installs the newest firmware for the device published in the
 Python repo's [`firmware/`](https://github.com/inteliwear/sidepulse/tree/main/firmware)
 folder, by copying the package's `FIRMWARE.BIN` to the volume. It first checks
 the ZIP against the release's `SHA256SUMS.txt`, then that the ZIP holds exactly
 `FIRMWARE.BIN`, `README.txt`, `RELEASE_NOTES.txt` and `SHA256SUMS.txt` (at the
 top level or in one folder named after the ZIP), that each matches the
 package's own checksums, and that the README's title names the model and
-version in the file name. It refuses a package for the other model and an
-older version, does nothing for the installed version, and needs `--device`
-when several devices are mounted. Right before writing it reads `STATUS.TXT`
+version in the file name. For a Dot, the README must also confirm the revision
+in the file name; a ZIP without one counts as rev2 only if it is one of the
+three published that way (1.1.0, 1.1.14 and 1.1.17). It refuses a package for
+the other model or revision and an older version, does nothing for the
+installed version, and needs `--device` or `--all` when several devices are
+mounted. Right before writing it reads `STATUS.TXT`
 again and stops if the device changed during the download. Afterwards, leave
 the device connected for at least 10 seconds while it applies the update and
 restarts, then run `sidepulse firmware version`. A Dot remounts by itself after
@@ -292,20 +305,23 @@ needs a writable volume.
 
 - `--device PATH`: the device volume, or a file on it such as its `LEDS.LED`.
 - `--json`: `version` only. Prints a JSON array of `model`, `version`, `serial`
-  and `device`.
+  and `device`, and for a Dot `board_revision` (null when unknown).
 - `--version VERSION`: `upgrade` only. Installs this release (`1.1`, `v1.1.0`
   and `1.1.0` are the same) instead of the newest one.
 - `--file ZIP`: `upgrade` only. Installs a downloaded
-  `sidepulse-dot-VERSION-ota.zip` or `sidepulse-pro-VERSION-ota.zip` without
-  going online.
+  `sidepulse-dot-VERSION-revN-ota.zip` or `sidepulse-pro-VERSION-ota.zip`
+  without going online.
+- `--all`: `upgrade` only. Upgrades every mounted device. A device that fails is
+  reported, the others continue, and the exit code is 1.
 - `--dry-run`: `upgrade` only. Downloads and verifies the package without
   writing it.
 
-**`sidepulse install [claude|codex|opencode|all]... [--dry-run] [--no-trust]`**
+**`sidepulse install [claude|codex|opencode|antigravity|all]... [--dry-run] [--no-trust]`**
 With no provider named, installs hooks for each agent that looks installed (see
 `setup`). Python-era SidePulse hooks are replaced. For OpenCode, install writes
 the SidePulse plugin `~/.config/opencode/plugins/sidepulse.js` and notes when
-the installed OpenCode is older than 2.0, which cannot load it. Hook commands
+the installed OpenCode is older than 2.0, which cannot load it. For Antigravity
+it adds a `sidepulse` group to `~/.gemini/config/hooks.json`. Hook commands
 call `~/.local/bin/sidepulse` when it links to the CLI inside a `SidePulse.app`,
 else that bundled CLI directly (or the running CLI for a development build).
 A `~/.local/bin/sidepulse` that is anything else, such as the Python install's,
@@ -315,7 +331,7 @@ is ignored with a note. `$SIDEPULSE_CLI_PATH` overrides all of this.
 - `--no-trust`: do not mark the Codex hooks trusted. Install then reminds you to
   approve them with `/hooks` in Codex.
 
-**`sidepulse uninstall [claude|codex|opencode|all]... [--dry-run]`**
+**`sidepulse uninstall [claude|codex|opencode|antigravity|all]... [--dry-run]`**
 Removes SidePulse hooks, current and Python-era, from every provider by
 default, and deletes the SidePulse OpenCode plugin. Other hooks are left
 untouched, and a `sidepulse.js` that SidePulse did not write stays with a note.
@@ -342,7 +358,8 @@ events the installed plugin emits. It reports `error:` for a `sidepulse.js`
 that SidePulse did not write, for a plugin that differs from the one this
 SidePulse writes (`written by another SidePulse version; run 'sidepulse install
 opencode' to update it`), and when the `opencode` binary (`~/.opencode/bin` or
-`PATH`) is older than 2.0. The app block reports the app binary, the LaunchAgent plist,
+`PATH`) is older than 2.0. For Antigravity, a `sidepulse` group with
+`"enabled": false` is reported as a disabled hooks feature. The app block reports the app binary, the LaunchAgent plist,
 whether the app is running (pid and version, labelled `headless 'sidepulse run'`
 for a headless owner) and the socket path. It ends with
 `cli: <path> (written by install)` (or `not found`), plus a note when
@@ -375,7 +392,7 @@ otherwise for this session only. It never changes the login item. If a headless
 **`sidepulse version`** and **`sidepulse help [COMMAND]`** print the version
 and the help text.
 
-`sidepulse hook-log --provider <claude|codex|opencode>` is the internal entry
+`sidepulse hook-log --provider <claude|codex|opencode|antigravity>` is the internal entry
 point that agent hooks and the OpenCode plugin call. See
 [How hooks work](#how-hooks-work).
 
@@ -386,13 +403,13 @@ animation.
 
 | Mode               | Priority | Menu bar | Default LED (Signal profile) | Set by                                                                                                                                        |
 | ------------------ | -------- | -------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Blocked / Error    | 1        | Ask      | `red-double-blink`           | `PostToolUseFailure`, `PermissionDenied`, `StopFailure`, `PostToolUse` with a failed tool response                                            |
-| Waiting for Input  | 2        | Ask      | `solid-red`                  | `PermissionRequest`, a `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`, `agent_needs_input` or `idle_prompt` Notification |
+| Blocked / Error    | 1        | Ask      | `red-double-blink`           | `PostToolUseFailure` and `PostToolUse` with a failed tool response (not from Codex), `StopFailure`                                            |
+| Waiting for Input  | 2        | Ask      | `solid-red`                  | `PermissionRequest`, a `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`, `agent_needs_input` or `idle_prompt` Notification, a question tool, a Codex plan review |
 | Tool Running       | 3        | Working  | `ember-tide`                 | `PreToolUse`                                                                                                                                  |
 | Long Task Progress | 4        | Working  | `ember-tide`                 | Not produced by any event today                                                                                                               |
-| Working            | 5        | Working  | `ember-tide`                 | `UserPromptSubmit`, `PreCompact`, `PostCompact`, `SubagentStart`, a successful `PostToolUse`                                                  |
+| Working            | 5        | Working  | `ember-tide`                 | `UserPromptSubmit`, `PreInvocation`, `SubagentStart`, a successful `PostToolUse`, an answered prompt (`PermissionResolved`), `PreCompact` and `PostCompact` (not from Claude)                                                  |
 | Completed          | 6        | Done     | `solid-green`                | `Stop`/`SubagentStop`, `SessionEnd`, a subagent closed along with its session or its parent's turn (see Subagents below)                      |
-| Idle / Ready       | 7        | Idle     | `solid-blue`                 | `SessionStart`, `Interrupt` (Codex, OpenCode)                                                                                                 |
+| Idle / Ready       | 7        | Idle     | `solid-blue`                 | `SessionStart`, `Interrupt` (Codex, OpenCode, Antigravity), a session you acknowledged                                                                                                 |
 
 How the global display state is chosen:
 
@@ -428,7 +445,28 @@ How the global display state is chosen:
   `SubagentStop`, or the next prompt. Unrelated events from the same session
   cannot hide it. A denied command runs nothing, so it stays Ask until the turn
   ends or the next prompt. A prompt still pending when the app restarts stays
-  sticky, because the startup log scan rebuilds it.
+  sticky, because the startup log scan rebuilds it. OpenCode reports each
+  answer, so its rows leave Ask as soon as no prompt is open.
+- **Codex approvals.** Codex runs no hook when you answer a command prompt. While
+  one is open, SidePulse checks Codex's own log database
+  (`~/.codex/logs_*.sqlite`, read-only) once a second for the decision on that
+  exact call, and shows Working as soon as it is there and no other prompt is
+  open. This also covers a prompt that was open when SidePulse restarted. The format is
+  undocumented: if it changes, or two open calls run the same command, the row
+  stays Ask until the command finishes, as before.
+- **Questions.** A question from Claude (`AskUserQuestion`), Codex
+  (`request_user_input`) or Antigravity (`ask_question`) stays Ask while the
+  session's other tools keep running, until it is answered, a tool fails (not
+  Codex) or the turn ends. If a command prompt is open too, the row stays Ask
+  after the answer. Codex's
+  "Implement this plan?" shows as Ask too: at the end of a turn, the hook looks
+  for the proposed plan in the session's own transcript.
+- **Codex's failed commands** never show as an error, because Codex handles them
+  itself.
+- **Codex's own sessions.** Prompt suggestions, safety checks and memory jobs run
+  as sessions you never started. They get no rows.
+- **Compaction.** Claude can compact an idle session (`/compact`), so its
+  `PreCompact` and `PostCompact` change nothing.
 - **Subagents.** Claude sends no `SubagentStop` for a subagent killed with its
   session, so `SessionEnd` closes the session's active subagent rows instead of
   leaving them active (and holding keep-awake) until the idle timeout. A parent
@@ -437,16 +475,18 @@ How the global display state is chosen:
   list also holds workflow and shell task ids, so a subagent that was never
   listed, such as one a Workflow runs, stays open until its own `SubagentStop`
   or the idle timeout. OpenCode subagents run synchronously, so the parent's
-  `Stop`, `StopFailure` or `Interrupt` closes any that are still open.
-- **Interrupt.** `Interrupt` (Codex, and OpenCode for a stopped or cancelled
-  turn) returns the session to Idle without marking it Completed.
+  `Stop`, `StopFailure` or `Interrupt` closes any that are still open. So does
+  the end of an Antigravity turn, unless it says background work still runs; then
+  the session stays Working.
+- **Interrupt.** `Interrupt` (Codex, and OpenCode and Antigravity for a stopped
+  or cancelled turn) returns the session to Idle without marking it Completed.
 
 ### Message text
 
 SidePulse never reads what an agent writes to choose a state. A turn that ends
 is Done, and Ask comes only from the agents' own signals: permission prompts,
-question tools (Claude Code's `AskUserQuestion`, OpenCode's question tool) and
-the input Notifications in the table above. A question an agent asks in plain
+question tools (Claude Code's `AskUserQuestion`, Codex's `request_user_input`,
+OpenCode's and Antigravity's question tools), Codex's plan review and Notifications in the table above. A question an agent asks in plain
 text at the end of its turn therefore shows as Done. Nothing needs to go into
 your projects' `CLAUDE.md` or `AGENTS.md`.
 
@@ -469,27 +509,29 @@ started by the LaunchAgent exits quietly (see `app.log`).
 | Menu item                        | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SidePulse — Working (2 active)` | Header: aggregate state and number of active agents                                                                                                                                                                                                                                                                                                                                                                                                |
-| **Agents**                       | Up to 10 recent sessions (subagents fold into their session), by priority then recency. Includes Completed sessions from the last 48 hours by default. Titles longer than 22 characters (project names over 16) are shortened with "…" so the menu stays narrow. The tooltip shows the full title when shortened, then state, event, tool, age and origin (for example "Claude Code CLI"). Click a session to open its working directory in Finder |
-| **Devices**                      | One submenu per connected or remembered device: **Agent Status** / **Manual**, a **Brightness** slider, the last write error or permission notice (see **Permission** below), and **Remove** for devices that are not connected                                                                                                                                                                                                                    |
+| **Agents**                       | Up to 10 recent sessions (subagents fold into their session), by priority then recency. Includes Completed sessions from the last 48 hours by default. Titles longer than 22 characters (project names over 16) are shortened with "…" so the menu stays narrow. The tooltip shows the full title when shortened, then state, event, tool, age and origin (for example "Claude Code CLI"). Click a session to open its working directory in Finder. **Acknowledge Done**, under a session that finished in the last 20 minutes, shows it as Idle until its next event, so the LEDs stop showing Done |
+| **Devices**                      | One submenu per connected or remembered device: **Agent Status** / **Manual**, a **Brightness** slider, the firmware version (with a Dot's hardware revision) and **Upgrade to X.Y.Z...** when newer firmware is published (see **Firmware** below), the last write error or permission notice (see **Permission** below), and **Remove** for devices that are not connected                                                                                                                                                                                                                    |
 | **Keep Awake**                   | One centered row of three buttons: **Never** / **When Agents Work** / **Always**, with the active one in the accent color. "Keeping Mac awake" appears below while the Mac is held awake                                                                                                                                                                                                                                                           |
 | **Update Available: X.Y.Z...**   | Below the header when a daily check found an update while SidePulse was in the background. Opens the update window (see [Updates](#updates))                                                                                                                                                                                                                                                                                                      |
 | **Settings...** (⌘,)             | Opens the settings window                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | **Check for Updates...**         | Checks for a new release now, or brings up the update in progress. Release builds only                                                                                                                                                                                                                                                                                                                                                             |
 | **Quit SidePulse** (⌘Q)          | Quits the app                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
-The Settings window has four tabs:
+The Settings window has five tabs:
 
 | Tab        | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | General    | **Idle timeout** (15 min to 4 hours, default 1 hour). **Keep recent sessions for** (12 hours to 7 days, default 48 hours). The Keep Awake policy. **Let Mac sleep on battery below** (0 to 100 % in steps of 5, default 20 %, 0 = off). **Turn off LEDs whenever the Mac sleeps** (off by default; see Sleep below). **SidePulse Pro Eject Prevention** (on by default; see Eject prevention below). **Launch at Login** (adds or removes the LaunchAgent plist). **Open Logs Folder** (reveals `logs/` in Finder). **Command-line tool**: whether `~/.local/bin/sidepulse` runs this app, **Install**, and a check that your shell finds it, with **Add to PATH** when it does not (see Command-line tool below). **Updates**: **Check for updates automatically**, **Download and install updates automatically**, the version and **Check Now** (a build from source shows only its version) |
-| Animations | Profile picker: **Signal** (the default: solid blue idle, ember roll while working, solid red when waiting, a red double blink on error, a blue double blink when unknown, solid green when done), **Cyan**, **Ember** or **Purple**. It shows **Current** when your picks match no profile. Per-state pickers for Idle / Ready, Working / Tool / Long Task (shared), Waiting for Input, Blocked / Error, Completed and Unknown. **Mac goes to sleep**, the animation that turns the LEDs off as the Mac sleeps (see Sleep below). **Show** plays a pick on connected Agent-mode devices for 3 seconds, then restores live status                                                                                                                                                                                                                                                                                    |
-| Devices    | For each device: connection state, LED count, firmware version, path, a **Display** switch (Agent Status / Manual), a **Brightness** slider, the last error or permission notice, and **Remove** when not connected                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Hooks      | For each provider: status (Installed; Needs repair when the hooks call a missing or non-SidePulse CLI; Installed, not trusted when Codex has no trust entry, so approve with `/hooks` in Codex or reinstall; Installed, but <Provider> hooks are disabled, for Codex's `[features]` switch or Claude Code's `disableAllHooks`; Installed, but turned off with /hooks in Codex; Partial; Not installed; Not detected; Error), config path, the CLI its hooks call (**Hooks call**), and **Install** / **Uninstall**. **Install writes** shows the command new hooks get, with **Refresh**                                                                                                                                                                                                                           |
+| Animations | Profile picker: **Signal** (the default: solid blue idle, ember roll while working, solid red when waiting, a red double blink on error, a blue double blink when unknown, solid green when done), **Cyan**, **Ember**, **Neon** or **Purple**. It shows **Current** when your picks match no profile. Per-state pickers for Idle / Ready, Working / Tool / Long Task (shared), Waiting for Input, Blocked / Error, Completed and Unknown. **Mac goes to sleep**, the animation that turns the LEDs off as the Mac sleeps (see Sleep below). **Show** plays a pick on connected Agent-mode devices for 3 seconds, then restores live status                                                                                                                                                                                                                                                                                    |
+| Devices    | For each device: connection state, LED count, firmware version, path, a **Display** switch (Agent Status / Manual), a **Brightness** slider, a firmware upgrade when there is one, the last error or permission notice, and **Remove** when not connected                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Dark Hours | A daily schedule that turns the LEDs off: on or off, the times, the days it starts on, and whether Waiting for Input and Blocked / Error still show (see Dark Hours below) |
+| Hooks      | For each provider: status (Installed; Needs repair when the hooks call a missing or non-SidePulse CLI; Installed, not trusted when Codex has no trust entry, so approve with `/hooks` in Codex or reinstall; Installed, but <Provider> hooks are disabled, for Codex's `[features]` switch Claude Code's `disableAllHooks` or a disabled Antigravity group; Installed, but turned off with /hooks in Codex; Partial; Not installed; Not detected; Error), config path, the CLI its hooks call (**Hooks call**), and **Install** / **Uninstall**. **Install writes** shows the command new hooks get, with **Refresh**                                                                                                                                                                                                                           |
 
 The built-in animations are Slow Off, Immediate Off, Fade Off, Idle Pulse, Cyan
 Roll, Cyan Complete, Amber Pulse, Solid Green, Solid Red, Solid Blue, Red Double
 Blink, Blue Double Blink, KITT Scanner, KITT Scanner Red, Night Rider, Lid Closed
-Sweep, and the Ember and Purple families (Idle, Tide, Attention, Complete).
+Sweep, the Ember and Purple families (Idle, Tide, Attention, Complete), and the
+Neon family (Idle, Roll, Attention, Complete).
 Animations that depend on the LED layout have separate 2-LED and 8-LED
 variants.
 
@@ -528,7 +570,23 @@ locked`. The Settings window's Devices tab shows the same text. A write that
   was waiting is skipped if the device became Manual in the meantime.
 - **Brightness.** Each device has its own brightness, 0 to 255 (shown as a
   percentage). Below full brightness it adds a `brightness N` line in front of
-  the animation; the built-in animations never set their own.
+  the animation. Neon Idle and Neon Complete set their own lower brightness,
+  which the device's then scales.
+- **Dark Hours.** Settings > Dark Hours turns Agent Status devices off on a
+  schedule in local time (off by default; midnight to 6:30 every day once turned
+  on). A schedule that ends the next day counts for the day it starts on, and
+  equal times last 24 hours. Waiting for Input and Blocked / Error can be let
+  through. The LEDs follow within 15 seconds of the set time. Previews are paused
+  meanwhile; the menu bar, Keep Awake and Manual devices carry on.
+- **Firmware.** While a device is connected, the app asks GitHub for the newest
+  firmware for its model and Dot revision: at most every 6 hours, or 5 minutes
+  after a failed check. It sends nothing about you or the device. **Upgrade to
+  X.Y.Z...** asks first, then downloads, checks and sends the image the way
+  `sidepulse firmware upgrade` does, and pauses that device's LEDs until 10
+  seconds after the transfer. If the device still reports its old version a
+  minute later, the upgrade is offered again. When the check fails or a Dot's revision is
+  unknown, the item reads "Firmware update check unavailable", with the reason in
+  its tooltip.
 - **Keep awake.** The app holds a macOS power assertion
   (PreventUserIdleSystemSleep, listed by `pmset -g assertions` as "SidePulse
   keep awake"). The Mac does not idle-sleep, but the display may still sleep.
@@ -570,7 +628,8 @@ locked`. The Settings window's Devices tab shows the same text. A write that
   `diskutil` ("SidePulse Pro Eject Prevention: keeping SD card attached"), and
   an unmounted one is mounted again, so turn it off before you eject a card.
   It runs in the menu-bar app only, not in a headless `sidepulse run`, and the
-  Dot (USB-C) never needs it.
+  Dot (USB-C) never needs it. If macOS restarts its disk daemon, which drops
+  every such callback, the app registers again.
 - **Launch at login.** This is the LaunchAgent
   `~/Library/LaunchAgents/io.sidepulse.swift.plist`, with `RunAtLoad` and
   `KeepAlive = {SuccessfulExit: false}`. It also sets `PATH` so the app finds
@@ -643,9 +702,9 @@ and failed checks (`app: update failed: …`) to `app.log`.
 
 | Path                                                                       | Contents                                                                                                                                                                                                                                                                                                                                                                     |
 | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `~/Library/Application Support/SidePulse/settings.json`                    | Settings: devices, animations, timeouts, keep-awake, eject prevention. Hand edits are picked up at the next refresh. An unreadable file is backed up before it is replaced                                                                                                                                                                                                   |
+| `~/Library/Application Support/SidePulse/settings.json`                    | Settings: devices, animations, timeouts, keep-awake, eject prevention, dark hours. Hand edits are picked up at the next refresh. An unreadable file is backed up before it is replaced                                                                                                                                                                                                   |
 | `…/SidePulse/latest.json`                                                  | Restart snapshot of agent rows, written with a short delay                                                                                                                                                                                                                                                                                                                   |
-| `…/SidePulse/logs/claude.jsonl`, `logs/codex.jsonl`, `logs/opencode.jsonl` | Trimmed hook records, mode 0600. Rotated to `.1` at 8 MB                                                                                                                                                                                                                                                                                                                     |
+| `…/SidePulse/logs/claude.jsonl`, `logs/codex.jsonl`, `logs/opencode.jsonl`, `logs/antigravity.jsonl` | Trimmed hook records, mode 0600. Rotated to `.1` at 8 MB                                                                                                                                                                                                                                                                                                                     |
 | `…/SidePulse/events.sock`, `events.sock.lock`                              | Unix socket served by the app, and the lock the serving instance holds. If the path is too long, the socket falls back to `/tmp/sidepulse-<uid>/events-<hash>.sock`, one per data root. That directory must be a real directory owned by you with mode 0700                                                                                                                  |
 | `…/SidePulse/app.log`, `app.out.log`, `app.err.log`                        | App diagnostics, and the LaunchAgent's stdout and stderr                                                                                                                                                                                                                                                                                                                     |
 | `~/Library/LaunchAgents/io.sidepulse.swift.plist`                          | Launch at login                                                                                                                                                                                                                                                                                                                                                              |
@@ -653,9 +712,9 @@ and failed checks (`app: update failed: …`) to `app.log`.
 | `~/Library/Caches/io.sidepulse.swift/`                                     | Update downloads, kept only until the update is installed                                                                                                                                                                                                                                                                                                                  |
 | `~/Applications/SidePulse.app`                                             | The app (`--app-dir` changes the location). `sidepulse` also finds it in `/Applications`                                                                                                                                                                                                                                                                                     |
 | `~/.local/bin/sidepulse`                                                   | Symlink to `SidePulse.app/Contents/Helpers/sidepulse`, kept pointed at the running app at each launch (and made by `scripts/install.sh`). This is the path written into hook commands when it links into a `SidePulse.app`; otherwise hooks call the bundled CLI directly                                                                                                    |
-| `~/.claude/settings.json`, `~/.codex/config.toml`                          | Agent configs. `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME` are honored. Every change backs up the old file as `<file>.bak.<stamp>`, and the newest 3 are kept. A symlinked config (dotfiles) keeps its link, and the real file behind it is updated. A read-only config is never rewritten: install and uninstall fail with `<path> is read-only; make it writable and try again` |
+| `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/config/hooks.json` | Agent configs. `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME` are honored. Every change backs up the old file as `<file>.bak.<stamp>`, and the newest 3 are kept. A symlinked config (dotfiles) keeps its link, and the real file behind it is updated. A read-only config is never rewritten: install and uninstall fail with `<path> is read-only; make it writable and try again` |
 | `~/.config/opencode/plugins/sidepulse.js`                                  | The SidePulse OpenCode plugin, in OpenCode's global config directory (`$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, as OpenCode resolves it). Install rewrites it and backs up a changed older copy as `sidepulse.js.bak.<stamp>`, which OpenCode does not load. Uninstall deletes it. A file without SidePulse's marker line is never replaced or deleted       |
-| `/Volumes/<device>/LEDS.LED`, `STATUS.TXT`, `FIRMWARE.BIN`                 | Device files: the LED program; the status the device generates on every read (read for the firmware version, and every minute on 8-LED devices to keep the SD reader awake); the firmware image, written only by `sidepulse firmware upgrade` |
+| `/Volumes/<device>/LEDS.LED`, `STATUS.TXT`, `FIRMWARE.BIN`                 | Device files: the LED program; the status the device generates on every read (read for the firmware version, and every minute on 8-LED devices to keep the SD reader awake); the firmware image, written only by a firmware upgrade |
 
 Environment overrides:
 
@@ -668,7 +727,7 @@ Environment overrides:
 | `SIDEPULSE_DISABLE_EVENT_SOCKET=1`       | The hook only logs and does not notify the app                                                                                                                                  |
 | `SIDEPULSE_AGENT_ORIGIN`                 | Override the detected origin label, for example "Claude in VS Code"                                                                                                             |
 | `CLAUDE_CONFIG_DIR`                      | Claude Code config directory, where the hooks go (`settings.json`)                                                                                                              |
-| `CODEX_HOME`, `CODEX_CLI_PATH`           | Codex config directory, and the `codex` binary used for hook trust                                                                                                              |
+| `CODEX_HOME`, `CODEX_CLI_PATH`           | Codex config directory, and the `codex` binary used for hook trust. `CODEX_SQLITE_HOME` moves its log database                                                                                                              |
 | `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME` | OpenCode's global config directory, where the plugin goes (the same lookup OpenCode uses)                                                                                       |
 | `SIDEPULSE_CODESIGN_IDENTITY`            | Code-signing identity for `scripts/build-app.sh`, `scripts/install.sh` and `scripts/release.sh` (default: ad hoc; for `release.sh`, the only Developer ID Application identity) |
 | `SIDEPULSE_NOTARY_PROFILE`               | notarytool keychain profile for `scripts/release.sh` (default: `notary`)                                                                                                        |
@@ -732,6 +791,16 @@ hand, then retry`. They do the same for any other key SidePulse did not write
 - **OpenCode.** OpenCode has no hook settings, so the installer writes a
   plugin that calls the same command. See
   [The OpenCode plugin](#the-opencode-plugin).
+- **Antigravity.** The installer adds a `sidepulse` group to
+  `~/.gemini/config/hooks.json`, which the Antigravity app, CLI and IDE share,
+  with one handler each for `SessionStart`, `PreInvocation`, `PreToolUse`,
+  `PostToolUse` and `Stop`. Its commands also name their event (`… --event Stop
+; true`). Other groups, and your own handlers in this one, are left alone. An
+  `"enabled": false` on the group stays; install notes it. Antigravity expects a
+  JSON reply from every hook, so this is the one provider `hook-log` prints for:
+  `{"decision":"allow"}` before a tool and `{}` otherwise. "allow" keeps
+  Antigravity's own permission checks; SidePulse never approves a command. See
+  [Known limitations](#known-limitations).
 - **Identification.** SidePulse finds its own hooks, current and Python-era,
   by command markers such as `hook-log --provider`. It never goes by log
   paths, so your other hooks are never touched. The OpenCode plugin is ours
@@ -745,8 +814,8 @@ On every event, `sidepulse hook-log`:
    - the event name, session and agent ids, cwd and tool name (snake_case
      keys only);
    - `tool_input.command` (up to 2000 characters);
-   - the `interrupted`, `success` and `exit_code` fields of the tool response,
-     plus a `tool_response_failed` flag;
+   - the `interrupted`, `success`, `exit_code` and `accepted` fields of the tool
+     response, plus a `tool_response_failed` flag;
    - `prompt` (up to 4000 characters);
    - `last_assistant_message` (up to 2000 characters), kept only as the row's
      message;
@@ -754,6 +823,10 @@ On every event, `sidepulse hook-log`:
    - `background_task_ids`: the ids of the tasks Claude lists as still running
      on `Stop`/`SubagentStop` (up to 32 ids of up to 128 characters; omitted
      when the list does not fit);
+   - for Codex, the turn and tool-call ids, and two flags the hook works out from
+     the session's transcript: `internal_session` and `plan_review`. The
+     transcript's text and path are not logged;
+   - `session_title` (OpenCode, after a rename) and `fully_idle` (Antigravity);
    - the detected origin.
 
    Invalid JSON, including JSON nested more than 128 levels deep, becomes a
@@ -770,7 +843,7 @@ On every event, `sidepulse hook-log`:
    the current user.
 
 Each step is independent, so a dead socket never loses the log line. The hook
-never writes to stdout and always exits 0. Python-era hook commands of the form
+writes to stdout only for Antigravity and always exits 0. Python-era hook commands of the form
 `sidepulse agent-monitor hook-log …` are still accepted.
 
 ### The OpenCode plugin
@@ -792,7 +865,8 @@ starts. At most 200 records wait. Beyond that the oldest waiting `PreToolUse`
 or `PostToolUse` record is dropped, and only when none is waiting the oldest
 record. When the event stream ends or fails, the plugin subscribes again after
 a pause that starts at 0.5 s and doubles up to 30 s; events sent in that gap
-are lost.
+are lost. When OpenCode exits, the records still waiting are sent first, for up
+to 5 s.
 
 | OpenCode event                                                          | Record                                                                                                                         |
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -802,11 +876,13 @@ are lost.
 | `session.tool.success`                                                  | `PostToolUse`, with the shell exit code. A non-zero exit shows Blocked / Error                                                 |
 | `session.tool.failed` (declined permission, Ctrl-C, dismissed question) | `PostToolUseFailure`                                                                                                           |
 | `permission.asked`, `form.created` (the question tool)                  | `PermissionRequest`                                                                                                            |
+| `permission.replied`, `form.replied`, `form.cancelled`                  | `PermissionResolved`, once none of the session's prompts is open                                                               |
+| `session.renamed`                                                       | `SessionRenamed`, which only changes the row's title                                                                           |
 | `session.compaction.started`, `session.compaction.ended`                | `PreCompact`, `PostCompact`                                                                                                    |
 | `session.execution.succeeded`                                           | `Stop`, with the text of the turn's last assistant message as the row's message                                                |
 | `session.execution.failed`                                              | `StopFailure`, with the error type and message                                                                                 |
-| `session.execution.interrupted`                                         | `Interrupt`                                                                                                                    |
-| `session.deleted`                                                       | `SessionEnd`, only for a session the plugin has seen since OpenCode started, so deleting old sessions adds no rows             |
+| `session.execution.interrupted`                                         | `Interrupt`, except for a run that was replaced by a new one                                                                   |
+| `session.deleted`                                                       | `SessionEnd`, only for a session the plugin has seen since OpenCode started, so deleting old sessions adds no rows. A deleted subagent with an open prompt gets `SubagentStop` |
 
 - **Subagents.** A subagent session reports under its parent session with its
   own `agent_id` (`SubagentStart`, `SubagentStop`), like a Claude subagent.
@@ -879,24 +955,24 @@ device, so only a write to that device counts. When the app is not running,
   handler is removed as a whole on install and uninstall. If the group holds a
   key SidePulse does not write, such as `statusMessage`, they refuse instead.
 - A failed tool call (any non-zero exit, for example `grep` with no match)
-  briefly shows Blocked / Error. This is the same as the Python version.
+  briefly shows Blocked / Error, except in Codex. This is the same as the Python
+  version.
 - A compaction in the middle of a turn can show the row as Idle until the
   agent's next event.
 - The runtime does not keep a parent `Stop`'s list of background tasks across
   a restart. The first `Stop` after a restart only records the list, so a
   subagent that dropped off it in the meantime stays open until its own
   `SubagentStop` or the idle timeout.
-- OpenCode: `opencode run --standalone` exits right after its last event, so a
-  record still queued at that moment can be lost. For example, the final
-  `Interrupt` after an auto-rejected permission can go missing, and the row
-  stays Blocked until the next event or the idle timeout. The background
-  service that the TUI and a plain `opencode run` use keeps running, so it is
-  not affected.
 - OpenCode: `opencode run` wraps a multi-word prompt in literal quotes, so rows
   started with `run` show them in their title.
-- OpenCode: an approved shell command stays Ask until it finishes, as with
-  Claude, although OpenCode reports the approval. A subagent whose session
-  started before the plugin loaded shows as a session of its own.
+- OpenCode: a subagent whose session started before the plugin loaded shows as a
+  session of its own.
+- Claude: an approved command stays Ask until it finishes, because Claude runs no
+  hook when you answer.
+- Antigravity runs no hook when it asks for permission to use a tool, so the row
+  shows Tool Running meanwhile. Its question tools do show Ask.
+- The Codex and OpenCode rules ported from upstream `6d55225..7e2eff9` are tested
+  against recorded events, not yet against the real tools.
 
 ## Development
 
@@ -921,7 +997,7 @@ sibling `.build` CLI, and it never changes that link. Opening a bundle such as
 copy of SidePulse starts.
 
 The tests use temporary homes and `SIDEPULSE_HOME`. They never modify your real
-`~/.claude`, `~/.codex`, `~/.config/opencode`, `~/Library/LaunchAgents` or data directory (a few
+`~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/Library/LaunchAgents` or data directory (a few
 legacy-hook tests read copies of your agent configs).
 `PowerKeepAwakeAssertionTests` always run and hold a real power assertion in the
 test process for a moment.
@@ -1038,7 +1114,7 @@ If you used **Add to PATH**, your shell's startup file keeps its
 `# Added by SidePulse for the sidepulse command` comment and the `export PATH`
 line below it; delete them by hand.
 
-To remove only parts of the install, use `sidepulse uninstall [claude|codex|opencode]`
+To remove only parts of the install, use `sidepulse uninstall [claude|codex|opencode|antigravity]`
 for the hooks, and `sidepulse app uninstall` for launch at login.
 
 ## License

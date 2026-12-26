@@ -3,7 +3,7 @@ import SidePulseCore
 
 /// Synchronous GET that cancels as soon as the body passes `limit` instead of buffering whatever
 /// the server sends.
-final class HTTPDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+public final class HTTPDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct StatusError: Error, LocalizedError {
         var status: Int
         var errorDescription: String? { "HTTP \(status) (\(HTTPURLResponse.localizedString(forStatusCode: status)))" }
@@ -17,7 +17,7 @@ final class HTTPDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
 
     private init(limit: Int) { self.limit = limit }
 
-    static func fetch(_ url: URL, limit: Int) throws -> Data {
+    public static func fetch(_ url: URL, limit: Int) throws -> Data {
         let download = HTTPDownload(limit: limit)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
@@ -26,7 +26,7 @@ final class HTTPDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         let session = URLSession(configuration: configuration, delegate: download, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url)
-        request.setValue("sidepulse-cli/\(SidePulseConstants.version)", forHTTPHeaderField: "User-Agent")
+        request.setValue("sidepulse/\(SidePulseConstants.version)", forHTTPHeaderField: "User-Agent")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         session.dataTask(with: request).resume()
         download.finished.wait()
@@ -40,7 +40,7 @@ final class HTTPDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         lock.withLock { if failure == nil { failure = error } }
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             fail(StatusError(status: http.statusCode))
@@ -50,7 +50,7 @@ final class HTTPDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         }
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         let tooLarge = lock.withLock { () -> Bool in
             received.append(data)
             return received.count > limit
@@ -61,7 +61,7 @@ final class HTTPDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         }
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error { fail(error) }
         finished.signal()
     }

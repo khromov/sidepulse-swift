@@ -19,7 +19,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     // Items kept for in-place updates while the menu is open.
     private var headerItem: NSMenuItem?
+    /// One per session, without the Acknowledge Done items between them.
     private var rowItems: [NSMenuItem] = []
+    private var acknowledgeItems: [Int: NSMenuItem] = [:]
+    /// Everything between the Agents label and its separator.
+    private var agentItems: [NSMenuItem] = []
     private var deviceItems: [NSMenuItem] = []
     private var deviceControls: [String: DeviceControls] = [:]
     private var sleepPolicyHost: NSHostingView<SleepPolicyButtons>?
@@ -78,10 +82,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         model = new
         headerItem?.title = new.header
 
-        if new.rows.count == old.rows.count, !new.rows.isEmpty {
+        if new.rowsHaveSameShape(as: old) {
             zip(rowItems, new.rows).forEach { configureRow($0, $1) }
+            for (index, item) in acknowledgeItems { item.representedObject = new.rows[index].status }
         } else {
-            rowItems = replace(rowItems, with: makeRowItems(new.rows))
+            agentItems = replace(agentItems, with: makeAgentItems(new.rows))
         }
 
         if new.devicesHaveSameShape(as: old) {
@@ -112,7 +117,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     private func makeModel(snapshot: MonitorSnapshot) -> StatusMenuModel {
         StatusMenuModel(snapshot: snapshot, settings: runtime.settings, devices: runtime.deviceInfos(),
-                        keepAwakeActive: runtime.keepAwakeActive, now: Date(),
+                        keepAwakeActive: runtime.keepAwakeActive, firmwareUpdates: services.firmware.states, now: Date(),
                         projectName: DisplayNames.cachedProjectName(cwd:))
     }
 
@@ -131,8 +136,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(label(MenuText.agents))
-        rowItems = makeRowItems(model.rows)
-        rowItems.forEach(menu.addItem)
+        agentItems = makeAgentItems(model.rows)
+        agentItems.forEach(menu.addItem)
         menu.addItem(.separator())
 
         menu.addItem(label(MenuText.devices))
@@ -157,12 +162,21 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         applyKeepAwake(model)
     }
 
-    private func makeRowItems(_ rows: [SessionRow]) -> [NSMenuItem] {
-        guard !rows.isEmpty else { return [label(MenuText.noRecentSessions)] }
-        return rows.map { row in
+    private func makeAgentItems(_ rows: [SessionRow]) -> [NSMenuItem] {
+        rowItems = rows.map { row in
             let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
             configureRow(item, row)
             return item
+        }
+        acknowledgeItems = [:]
+        guard !rows.isEmpty else { return [label(MenuText.noRecentSessions)] }
+        return rows.indices.flatMap { index -> [NSMenuItem] in
+            guard rows[index].canAcknowledge else { return [rowItems[index]] }
+            let acknowledge = action(MenuText.acknowledgeDone, #selector(acknowledgeSession(_:)))
+            acknowledge.indentationLevel = 1
+            acknowledge.representedObject = rows[index].status
+            acknowledgeItems[index] = acknowledge
+            return [rowItems[index], acknowledge]
         }
     }
 
@@ -202,6 +216,20 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         submenu.addItem(brightnessLabel)
         let (sliderItem, slider) = makeBrightnessSlider(deviceID: device.id, brightness: device.brightness)
         submenu.addItem(sliderItem)
+
+        if let firmware = device.firmwareLabel {
+            submenu.addItem(.separator())
+            submenu.addItem(label(firmware))
+            if case .available(let version) = device.firmwareUpdate {
+                let upgrade = action(FirmwarePresentation.upgradeTitle(version: version), #selector(upgradeFirmware(_:)))
+                upgrade.representedObject = device.id
+                submenu.addItem(upgrade)
+            } else if let text = FirmwarePresentation.label(device.firmwareUpdate) {
+                let state = label(text)
+                if case .failed(let message) = device.firmwareUpdate { state.toolTip = message }
+                submenu.addItem(state)
+            }
+        }
 
         var errorLabel: NSMenuItem?
         if let error = device.errorText {
@@ -321,6 +349,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         if FileManager.default.fileExists(atPath: url.path) { NSWorkspace.shared.open(url) }
     }
 
+    @objc private func acknowledgeSession(_ sender: NSMenuItem) {
+        guard let status = sender.representedObject as? AgentStatus else { return }
+        runtime.acknowledge(status)
+    }
+
     @objc private func setDeviceDisplay(_ sender: NSMenuItem) {
         guard let choice = sender.representedObject as? DisplayChoice else { return }
         runtime.setDeviceDisplay(choice.display, deviceID: choice.deviceID)
@@ -331,6 +364,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let brightness = DevicePresentation.brightness(fromSlider: sender.doubleValue)
         deviceControls[deviceID]?.brightnessLabel.title = DevicePresentation.brightnessLabel(brightness)
         runtime.setDeviceBrightness(brightness, deviceID: deviceID)
+    }
+
+    @objc private func upgradeFirmware(_ sender: NSMenuItem) {
+        guard let deviceID = sender.representedObject as? String else { return }
+        services.firmware.confirmAndInstall(deviceID: deviceID)
     }
 
     @objc private func removeDevice(_ sender: NSMenuItem) {

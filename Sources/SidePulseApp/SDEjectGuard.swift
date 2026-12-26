@@ -7,11 +7,19 @@ import SidePulseCore
 final class SDEjectGuard: @unchecked Sendable {
     // DiskArbitration calls back on this queue too, so all state below is only touched on it.
     private let queue = DispatchQueue(label: "io.sidepulse.sd-eject-guard")
+    private var enabled = false
     private var session: DASession?
     private var retries: [String: DispatchSourceTimer] = [:]
+    private var daemonExit: DispatchSourceProcess?
+    private var restarting = false
+    private static let restartDelay: TimeInterval = 1
+    private static let restartAttempts = 10
 
     func setEnabled(_ enabled: Bool) {
-        queue.async { enabled ? self.start() : self.stop() }
+        queue.async {
+            self.enabled = enabled
+            enabled ? self.start() : self.stop()
+        }
     }
 
     private static let ejectApproval: DADiskEjectApprovalCallback = { disk, context in
@@ -27,11 +35,12 @@ final class SDEjectGuard: @unchecked Sendable {
     private var context: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 
     private func start() {
-        guard session == nil, let session = DASessionCreate(kCFAllocatorDefault) else { return }
+        guard session == nil, !restarting, let session = DASessionCreate(kCFAllocatorDefault) else { return }
         DARegisterDiskEjectApprovalCallback(session, nil, Self.ejectApproval, context)
         DARegisterDiskDisappearedCallback(session, nil, Self.diskDisappeared, context)
         DASessionSetDispatchQueue(session, queue)
         self.session = session
+        if let daemon = DiskArbitrationDaemon.pid() { watch(daemon) }
         DiagnosticsLog.shared.log("sd-eject-guard: on")
     }
 
@@ -41,9 +50,37 @@ final class SDEjectGuard: @unchecked Sendable {
         DAUnregisterCallback(session, unsafeBitCast(Self.diskDisappeared, to: UnsafeMutableRawPointer.self), context)
         DASessionSetDispatchQueue(session, nil)
         self.session = nil
+        daemonExit?.cancel()
+        daemonExit = nil
         retries.values.forEach { $0.cancel() }
         retries.removeAll()
         DiagnosticsLog.shared.log("sd-eject-guard: off")
+    }
+
+    private func watch(_ daemon: pid_t) {
+        let source = DispatchSource.makeProcessSource(identifier: daemon, eventMask: .exit, queue: queue)
+        source.setEventHandler { [weak self] in
+            guard let self, self.session != nil else { return }
+            DiagnosticsLog.shared.log("sd-eject-guard: the disk daemon restarted; registering again")
+            self.stop()
+            self.restart(attempts: Self.restartAttempts)
+        }
+        daemonExit = source
+        source.resume()
+    }
+
+    /// Waits for launchd to bring up the new daemon, because registering earlier could bind to the dying one.
+    private func restart(attempts: Int) {
+        restarting = true
+        queue.asyncAfter(deadline: .now() + Self.restartDelay) { [weak self] in
+            guard let self else { return }
+            if self.enabled, attempts > 0, DiskArbitrationDaemon.pid() == nil {
+                self.restart(attempts: attempts - 1)
+                return
+            }
+            self.restarting = false
+            if self.enabled { self.start() }
+        }
     }
 
     private func approveEject(_ disk: DADisk) -> Unmanaged<DADissenter>? {

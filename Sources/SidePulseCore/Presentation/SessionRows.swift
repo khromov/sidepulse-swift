@@ -22,6 +22,9 @@ public struct SessionRow: Sendable, Equatable, Identifiable {
     }
 
     public var displayState: DisplayState { status.mode.displayState }
+
+    /// Only a session that can still light the LEDs as Done, so the menu does not offer it for the whole history.
+    public var canAcknowledge = false
 }
 
 public enum SessionRows {
@@ -37,7 +40,9 @@ public enum SessionRows {
 
     public static func candidates(snapshot: MonitorSnapshot, retention: TimeInterval) -> [AgentStatus] {
         let now = snapshot.collectedAt
-        let recentDone = snapshot.staleStatuses.filter { $0.mode == .completed && $0.age(now: now) <= retention }
+        let recentDone = snapshot.staleStatuses.filter {
+            ($0.mode == .completed || $0.acknowledged) && $0.age(now: now) <= retention
+        }
         return snapshot.statuses + recentDone
     }
 
@@ -101,9 +106,11 @@ public enum SessionRows {
                 title += suffix
                 shownTitle += suffix
             }
-            return SessionRow(status: status, title: title, project: parts[index].project,
-                              menuTitle: menuTitle(title: shownTitle, project: shown[index].project),
-                              detail: detail(for: status, now: now))
+            var row = SessionRow(status: status, title: title, project: parts[index].project,
+                                 menuTitle: menuTitle(title: shownTitle, project: shown[index].project),
+                                 detail: detail(for: status, now: now))
+            row.canAcknowledge = status.mode == .completed && status.age(now: now) <= SnapshotBuilder.completedVisible
+            return row
         }
     }
 

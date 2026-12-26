@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
         handleTerminationSignals()
         statusController.update(snapshot: runtime.snapshot())
+        services.firmware.onChange = { [weak self] in self?.showUpdate(runtime.snapshot()) }
     }
 
     /// A LaunchAgent start only logs because nobody is looking; a manual open asks the other instance to show
@@ -93,6 +94,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Also follows the eject-guard setting, since every settings change publishes an update.
     private func runtimeDidUpdate(_ snapshot: MonitorSnapshot) {
         if let runtime { ejectGuard.setEnabled(runtime.settings.sdEjectGuard) }
+        services?.firmware.refresh()
+        showUpdate(snapshot)
+    }
+
+    private func showUpdate(_ snapshot: MonitorSnapshot) {
         statusController?.update(snapshot: snapshot)
         settingsController?.runtimeDidUpdate()
     }

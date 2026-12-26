@@ -44,6 +44,22 @@ final class SettingsModelTests: XCTestCase {
             "idle_timeout_seconds": 3600,
             "recent_session_retention_seconds": 172800
           },
+          "dark_hours": {
+            "allow_error": false,
+            "allow_waiting": false,
+            "enabled": false,
+            "end_minute": 390,
+            "start_minute": 0,
+            "weekdays": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6
+            ]
+          },
           "devices": [],
           "sd_eject_guard": {
             "enabled": true
@@ -192,7 +208,7 @@ final class SettingsModelTests: XCTestCase {
         let loaded = try settings(fromJSON: #"{"future": {"a": 1}, "default_display": "manual", "leds_enabled": false}"#)
         XCTAssertEqual(loaded, SidePulseSettings())
         XCTAssertEqual(loaded.toJSON().objectValue?.keys,
-                       ["agent_animations", "agent_list", "devices", "sd_eject_guard", "sleep_leds", "sleep_prevention"])
+                       ["agent_animations", "agent_list", "dark_hours", "devices", "sd_eject_guard", "sleep_leds", "sleep_prevention"])
     }
 
     func testJSONRoundTrip() {

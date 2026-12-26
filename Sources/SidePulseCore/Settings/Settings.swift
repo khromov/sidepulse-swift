@@ -48,6 +48,7 @@ public struct SidePulseSettings: Sendable, Equatable {
     public var ledsOffOnAnySleep = false
     /// One of `AnimationLibrary.sleepAnimationIDs`; profiles leave it alone.
     public var sleepAnimationID = AnimationLibrary.defaultSleepAnimationID
+    public var darkHours = DarkHours()
 
     public init() {}
 
@@ -87,6 +88,7 @@ public struct SidePulseSettings: Sendable, Equatable {
         if let id = sleepLeds["animation"]?.stringValue, AnimationLibrary.sleepAnimationIDs.contains(id) {
             settings.sleepAnimationID = id
         }
+        if let darkHours = root["dark_hours"]?.objectValue { settings.darkHours = DarkHours(json: darkHours) }
         return settings
     }
 
@@ -99,6 +101,7 @@ public struct SidePulseSettings: Sendable, Equatable {
         }
         var root = JSONObject()
         root["agent_animations"] = .object(JSONObject(animations.map { ($0.key, JSONValue.string($0.value)) }))
+        root["dark_hours"] = darkHours.toJSON()
         root["agent_list"] = .object([
             "idle_timeout_seconds": seconds(idleTimeoutSeconds, defaults.idleTimeoutSeconds),
             "recent_session_retention_seconds": seconds(sessionRetentionSeconds, defaults.sessionRetentionSeconds),

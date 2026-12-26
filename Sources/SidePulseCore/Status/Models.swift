@@ -118,13 +118,17 @@ public struct AgentStatus: Sendable, Equatable {
     public var message: String?
     public var origin: String?
     public var stale: Bool
+    /// The user dismissed this finished session, so it shows as Idle until its next event.
+    public var acknowledged: Bool
 
     public init(provider: String, agentID: String, displayName: String, mode: AgentMode, updatedAt: Date,
                 eventName: String, sessionID: String? = nil, cwd: String? = nil, toolName: String? = nil,
-                message: String? = nil, origin: String? = nil, stale: Bool = false) {
+                message: String? = nil, origin: String? = nil, stale: Bool = false,
+                acknowledged: Bool = false) {
         self.provider = provider; self.agentID = agentID; self.displayName = displayName; self.mode = mode
         self.updatedAt = updatedAt; self.eventName = eventName; self.sessionID = sessionID; self.cwd = cwd
         self.toolName = toolName; self.message = message; self.origin = origin; self.stale = stale
+        self.acknowledged = acknowledged
     }
 
     public func age(now: Date) -> TimeInterval { max(0, now.timeIntervalSince(updatedAt)) }
@@ -149,6 +153,7 @@ public struct AgentStatus: Sendable, Equatable {
         o["message"] = JSONValue(message)
         o["origin"] = JSONValue(origin)
         o["stale"] = .bool(stale)
+        if acknowledged { o["acknowledged"] = .bool(true) }
         return .object(o)
     }
 
@@ -170,7 +175,8 @@ public struct AgentStatus: Sendable, Equatable {
                            toolName: PyText.nonEmptyString(o["tool_name"]),
                            message: PyText.nonEmptyString(o["message"]),
                            origin: PyText.nonEmptyString(o["origin"]),
-                           stale: PyText.truthy(o["stale"]))
+                           stale: PyText.truthy(o["stale"]),
+                           acknowledged: PyText.truthy(o["acknowledged"]))
     }
 }
 

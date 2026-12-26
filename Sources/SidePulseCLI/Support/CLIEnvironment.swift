@@ -1,5 +1,6 @@
 import Foundation
 import SidePulseCore
+import SidePulseFirmware
 
 public struct TextOutput {
     private let sink: (String) -> Void

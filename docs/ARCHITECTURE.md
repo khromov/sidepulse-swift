@@ -9,7 +9,7 @@ mount as FAT volumes and are driven by writing a small DSL to `LEDS.LED`
 ## Scope
 
 In scope:
-- Agent status monitoring through hooks, for **Claude Code**, **Codex** and **OpenCode**.
+- Agent status monitoring through hooks, for **Claude Code**, **Codex**, **OpenCode** and **Antigravity**.
   - Hook install and uninstall, including Codex trust hashes and the OpenCode
     plugin (OpenCode has no hook settings).
   - Removal of Python-era hooks.
@@ -20,13 +20,15 @@ In scope:
 - LED output:
   - device discovery;
   - Dot vs Pro LED count;
-  - built-in animations and the Cyan/Ember/Purple/Signal profiles;
+  - built-in animations and the Cyan/Ember/Neon/Purple/Signal profiles;
+  - Dark Hours, a schedule during which Agent devices stay dark;
   - per-device Agent/Manual mode and brightness;
   - keepalive reads of `STATUS.TXT`, past the macOS cache (8-LED/SD devices only);
   - each device's model and firmware version from `STATUS.TXT`;
   - hot-plug.
-- `sidepulse firmware version|upgrade`: lists firmware, and installs a verified package from the
-  Python repo's `firmware/` folder by copying its `FIRMWARE.BIN` to the volume.
+- Firmware, in `sidepulse firmware version|upgrade` and the app: lists versions, and installs a verified
+  package from the Python repo's `firmware/` folder by copying its `FIRMWARE.BIN` to the volume. A Dot
+  whose hardware revision cannot be verified never gets an image.
 - SidePulse Pro Eject Prevention, in the app only: a DiskArbitration eject-approval callback vetoes ejects of
   cards in the built-in SD reader and retries their mount every 5 s (`SDEjectGuard`, ported from Python's
   `sd_eject_guard.c`). The hook CLI never links DiskArbitration.
@@ -34,9 +36,9 @@ In scope:
 - Keep-awake while agents work: a `ProcessInfo` activity (`.idleSystemSleepDisabled`, which holds PreventUserIdleSystemSleep) with the Never / When Agents Work / Always policy, plus a low-battery safeguard.
 - Menu-bar app:
   - status icon;
-  - recent sessions;
+  - recent sessions, with Acknowledge Done;
   - Devices menus and a one-row Keep Awake policy switch;
-  - a small SwiftUI Settings window (per-state animations, profiles, timeouts, hooks, the sleep animation and LEDs off on any sleep, eject prevention, launch at login, logs folder, command-line tool, updates).
+  - a small SwiftUI Settings window (per-state animations, profiles, timeouts, Dark Hours, firmware upgrades, hooks, the sleep animation and LEDs off on any sleep, eject prevention, launch at login, logs folder, command-line tool, updates).
 - The `~/.local/bin/sidepulse` link, which the app keeps pointed at its own CLI, and a check that the user's shell finds it.
 - Updates of release builds with Sparkle 2, from a feed published with each GitHub release.
 - CLI: `write`, `status` (with `--watch`), `leds`, `run`, `install`, `uninstall`, `doctor`, `setup`, `app`, `settings`, `hook-log`, `version`, `help`.
@@ -57,9 +59,31 @@ Out of scope (dropped on purpose):
   phrases and `<!-- sidepulse:… -->` markers (state comes only from hook events)
 - terminal resume/focus
 - a `sidepulse update` command (release apps update themselves with Sparkle)
-- Cursor, Grok and Junie
-- the read-only-mount LED transports of firmware 1.1 (READ2ME reads of `setup.html` on the Pro, USB
-  control requests on the Dot), not ported yet
+- Cursor, Grok, Junie, T3 Code and Herdr
+- the OSC 7501 program-status protocol and the background daemon built around it
+- `sidepulse storage` and the LED transports for read-only or hidden drives (READ2ME reads of
+  `setup.html` on the Pro, USB control requests on the Dot), not ported yet. The one USB request in use
+  only asks a Dot for its hardware revision (`DotUSB`)
+
+## Upstream sync
+
+The Python project was last compared at commit
+`7e2eff91587ea7e4ca1af8f1e5dfcdfb9afc6228` (2026-12-21); everything up to there is ported, listed as out of
+scope above, or noted here. To continue, review `git log 7e2eff9..origin/main` in
+`../sidepulse`, then update this section.
+
+| Upstream range | Date | Ported |
+|---|---|---|
+| `48a04b8..6d55225` | 2026-10-04 | firmware commands, `STATUS.TXT` keepalive |
+| `6d55225..7e2eff9` | 2026-12-25 | Claude and Codex question, compaction and failure rules; Codex plan reviews, internal sessions and approvals; OpenCode answers, renames and exit flush; Antigravity; Neon; Dark Hours; Acknowledge Done; Dot revisions, `--all` and in-app firmware upgrades; eject guard recovery |
+
+Deliberate differences in the last range:
+- One idle timeout and one retention setting stay separate; upstream merged them (`1df7c05`).
+- Claude's browser tool does not turn to Ask after 10 seconds (`0d0d867`).
+- Codex transcripts are read in the hook, which logs only the outcome, instead of in the daemon.
+- Two open Codex prompts leave Ask together, not with the newest one.
+- Antigravity subagents report under their root conversation, a cancelled turn is Idle, and the current
+  upper-case termination reasons are understood.
 
 ## Processes
 
@@ -80,12 +104,19 @@ sidepulse status     ─▶ asks the app over the socket ({"command":"status"}),
 sidepulse leds/run   ─▶ runs SidePulseRuntime headless in the foreground
 ```
 
+Antigravity requires a JSON reply on stdout from every hook, so `hook-log` prints
+one for that provider only (`AntigravityHook.reply`), even when the payload could
+not be read. It must stay `{"decision":"allow"}` for `PreToolUse`: "auto_approve"
+would skip Antigravity's permission prompts, and versions before 1.5.30 deny the
+tool on a reply without a decision.
+
 OpenCode has no hook settings. Its SidePulse plugin (`plugins/sidepulse.js` in
 OpenCode's config directory) reads OpenCode's event stream inside OpenCode's
 background service and runs the same `hook-log --provider opencode` command for
 each event, one CLI at a time so records keep their order. A CLI still running
 after 2 s is killed with its process group before the next one starts; past 200
-waiting records, tool records are dropped first. The plugin subscribes again,
+waiting records, tool records are dropped first. On exit it kills the CLI still
+running and sends that record and the waiting ones synchronously. The plugin subscribes again,
 with a growing pause, when the event stream ends or fails.
 
 The app is the only thing that owns monitor state and LED writes. The runtime
@@ -138,6 +169,17 @@ serial state queue. Callers rely on these rules:
   The only controller reset, for a hot-plugged volume, is applied on the I/O
   queue right before the next sync.
   Normal syncs wait while a preview plays.
+- Codex approvals are polled only while a matched prompt is open
+  (`StatusEngine.codexApprovals`): `CodexApprovalLog` reads Codex's SQLite log on
+  its own queue, and the decision is applied on the state queue, where a newer
+  event wins. The row takes the decision's own time, so events logged since then
+  do not count as late.
+- `acknowledge` returns at once; the engine checks on the state queue that the row
+  has not changed since the menu showed it.
+- `LedSyncService.hold` keeps syncs, previews and keepalive reads off a device
+  while it takes firmware. It waits (bounded, 5 s) for a write under way, and
+  `releaseHold` ends it after a delay, and then the device's firmware version is
+  read again for up to a minute, because the volume can stay mounted.
 - `stop()` ends a playing preview and waits (bounded, 2 s) for queued LED
   writes, then closes `LedSyncService`'s current generation, and waits (1 s)
   for keepalive reads. LED work captures its generation when queued and
@@ -169,14 +211,15 @@ always agree. `SIDEPULSE_HOME` overrides the root; tests use it. A relative
 working directory. Agent config locations follow the agent's own overrides:
 `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex, and
 `OPENCODE_CONFIG_DIR`, then `XDG_CONFIG_HOME/opencode`, then
-`~/.config/opencode` for OpenCode (plugin: `plugins/sidepulse.js`). An app
+`~/.config/opencode` for OpenCode (plugin: `plugins/sidepulse.js`). Antigravity
+always uses `~/.gemini/config/hooks.json`. An app
 started by launchd does not see a variable exported only in a shell, so it then
 uses the default location.
 
 Files under the root (`~/Library/Application Support/SidePulse/`):
 - `settings.json`
 - `latest.json`
-- `logs/claude.jsonl`, `logs/codex.jsonl` and `logs/opencode.jsonl` (rotated at
+- `logs/claude.jsonl`, `logs/codex.jsonl`, `logs/opencode.jsonl` and `logs/antigravity.jsonl` (rotated at
   8 MB to `.1`). The hook's append never blocks: it refuses anything but a
   regular file, skips a rotation when another process holds the log's `flock`,
   and starts on a new line when an interrupted write left the last one
@@ -290,16 +333,17 @@ menu and Settings show no update controls.
 | Area | Files | Notes |
 |---|---|---|
 | Support | `SidePulseCore/Support/{Paths,JSON,FileUtil}.swift` | order-preserving `JSONValue`, `TimeFormat`, atomic writes, backups, `DiagnosticsLog` |
-| Status | `SidePulseCore/Status/*` | models, `EventParser`, `ModeClassifier`, `DisplayNames`, `StatusEngine`, `SnapshotBuilder`, `LatestStore`, `LogScanner`, `CodexSessionIndex` |
-| LED | `SidePulseCore/LED/*` | `LedText`, `DeviceDiscovery`, `LedWriter`, `KeepaliveReader`, `AnimationLibrary`, `AnimationProfiles`, `LedProgram`, `AgentLedController`; `Firmware.swift`: `DeviceStatusFile` (uncached `STATUS.TXT` reads), `FirmwareInfo`, `FirmwareWriter` |
-| Settings | `SidePulseCore/Settings/*` | `SidePulseSettings` (tolerant JSON), `SettingsStore` (locked update) |
-| Hooks | `SidePulseCore/Hooks/*` | installers (Claude JSON, Codex TOML text, the OpenCode plugin generated from a JS template in `OpenCodePluginInstaller`), `HookInstaller.perform` (install/uninstall dispatch shared by the CLI and the app), `CodexTrust`, `HookDoctor`, `HookRuntime`, `OriginDetector`, `HookLogStore` |
+| Status | `SidePulseCore/Status/*` | models, `EventParser`, `ModeClassifier`, `DisplayNames`, `StatusEngine`, `SnapshotBuilder`, `LatestStore`, `LogScanner`, `CodexSessionIndex`, `CodexApprovalLog` |
+| LED | `SidePulseCore/LED/*` | `LedText`, `DeviceDiscovery`, `LedWriter`, `KeepaliveReader`, `AnimationLibrary`, `AnimationProfiles`, `LedProgram`, `AgentLedController`; `Firmware.swift`: `DeviceStatusFile` (uncached `STATUS.TXT` reads), `FirmwareInfo`, `FirmwareWriter`; `DotUSB` (hardware revision) |
+| Settings | `SidePulseCore/Settings/*` | `SidePulseSettings` (tolerant JSON), `DarkHours`, `SettingsStore` (locked update) |
+| Hooks | `SidePulseCore/Hooks/*` | installers (Claude and Antigravity JSON, Codex TOML text, the OpenCode plugin generated from a JS template in `OpenCodePluginInstaller`), `HookInstaller.perform` (install/uninstall dispatch shared by the CLI and the app), `CodexTrust`, `HookDoctor`, `HookRuntime`, `AntigravityHook` (payload and reply), `CodexTranscript`, `OriginDetector`, `HookLogStore` |
 | IPC | `SidePulseCore/IPC/*` | `IPCMessage`, `EventSocketClient`, `EventSocketServer` (accept-order delivery) |
-| System | `SidePulseCore/System/{Power,SleepWatcher,LaunchAgent,SDEjectGuardRule,CLILink}.swift` | battery, keep-awake policy and `ProcessInfo` activity (`KeepAwakeAssertion`), sleep, wake and lid notifications (`SystemSleepWatcher`), launchd, the eject guard's card match, the `~/.local/bin/sidepulse` link (`CLILink`, `ShellPATH`, `ShellProfile`) |
+| System | `SidePulseCore/System/{Power,SleepWatcher,LaunchAgent,SDEjectGuardRule,CLILink}.swift` | battery, keep-awake policy and `ProcessInfo` activity (`KeepAwakeAssertion`), sleep, wake and lid notifications (`SystemSleepWatcher`), launchd, the eject guard's card match and disk daemon pid, the `~/.local/bin/sidepulse` link (`CLILink`, `ShellPATH`, `ShellProfile`) |
 | Runtime | `SidePulseCore/Runtime/*` | `LedSyncService`, `SidePulseRuntime` |
 | Presentation | `SidePulseCore/Presentation/*` | UI-agnostic menu/session-row/settings view models (unit-tested, including `CLILinkPresentation`), `HookCLIPath`. The UI's hook state is `ProviderDoctorInfo` (`HookState` is a typealias) |
-| CLI | `SidePulseCLI/*`, `sidepulse/main.swift` | argument parsing and commands; `SidePulseCLI.main(args) -> Int32`. `Support/FirmwareUpdate.swift` (release lookup, package and checksum checks), `ZipArchive` (stored/deflate reader whose inflate never exceeds the declared size), `HTTPDownload` (capped GET, injected as `CLIEnvironment.download`) |
-| App | `SidePulseApp/*` | NSStatusItem menu, SwiftUI settings, `SDEjectGuard` (DiskArbitration) and `AppUpdater`, the only file that imports Sparkle |
+| CLI | `SidePulseCLI/*`, `sidepulse/main.swift` | argument parsing and commands; `SidePulseCLI.main(args) -> Int32` |
+| Firmware | `SidePulseFirmware/*` | a library shared by the CLI and the app: `FirmwareTarget` (model and Dot revision), `FirmwareReleases` (release lookup), `FirmwarePackage` (package and checksum checks), `FirmwareUpdateChecker` (cached checks for the app), `FirmwareInstall` and `FirmwareInstallResults` (the app's upgrade and what it shows afterwards), `ZipArchive` (stored/deflate reader whose inflate never exceeds the declared size), `HTTPDownload` (capped GET, injected as `CLIEnvironment.download`) |
+| App | `SidePulseApp/*` | NSStatusItem menu, SwiftUI settings, `SDEjectGuard` (DiskArbitration), `FirmwareUpdates` and `AppUpdater`, the only file that imports Sparkle |
 
 `SidePulseCore` must not import AppKit or SwiftUI, so the hook process starts
 fast.
@@ -309,11 +353,11 @@ fast.
 - Swift 5 language mode, macOS 26+. Sparkle is the only third-party dependency,
   and only `SidePulseApp` links it; the CLI and `SidePulseCore` have none.
 - Tests use XCTest (`swift test`).
-- Tests never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`,
+- Tests never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`,
   `~/Library/LaunchAgents` or `~/Library/Application Support/SidePulse` (a few legacy-hook tests read
   copies of the real agent configs). Use a temporary directory with
   `SidePulsePaths(environment: [...], home: tmp)` and `SIDEPULSE_HOME`.
-- The hook path never writes to stdout and always exits 0.
+- The hook path writes to stdout only for Antigravity and always exits 0.
 - Writes to user config and state files are atomic (`FileUtil.atomicWrite`).
   It resolves symlinks with `realpath` (following one hop for a dangling link),
   so a dotfiles link stays and the real file is replaced. It refuses to rewrite a read-only file

@@ -170,7 +170,7 @@ final class HookRuntimeRecordTests: XCTestCase {
     func testCodexWrappedPayloadIsUnwrapped() {
         let wrapped = #"{"logged_at":"2026-09-17T17:41:23Z","event":{"session_id":"c1","turn_id":"t1","hook_event_name":"UserPromptSubmit","prompt":"hi","agent_origin":"Codex CLI","agent_origin_kind":"codex_cli","agent_origin_source":"process:codex","agent_origin_confidence":"inferred"}}"#
         XCTAssertEqual(jsonString(hookRecord(.codex, wrapped, origin: fixedOrigin)),
-                       #"{"logged_at":"2026-09-26T00:31:49.125Z","hook_event_name":"UserPromptSubmit","session_id":"c1","prompt":"hi","agent_origin":"Codex CLI"}"#)
+                       #"{"logged_at":"2026-09-26T00:31:49.125Z","hook_event_name":"UserPromptSubmit","session_id":"c1","prompt":"hi","turn_id":"t1","agent_origin":"Codex CLI"}"#)
         XCTAssertEqual(hookRecord(.codex, #"{"hook_event_name":"Stop","session_id":"c2"}"#)["session_id"], .string("c2"))
         // Only Codex payloads are unwrapped.
         XCTAssertNil(hookRecord(.claude, #"{"event":{"hook_event_name":"Stop"}}"#)["hook_event_name"])

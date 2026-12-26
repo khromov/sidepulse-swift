@@ -55,6 +55,9 @@ public struct RuntimeOptions: Sendable {
     var deviceDiscovery: (@Sendable ([URL]?) -> [DeviceCandidate])? = nil
     var keepaliveRead: (@Sendable (URL) throws -> Void)? = nil
     var ledWriter: LedSyncService.FileWriter? = nil
+    var now: (@Sendable () -> Date)? = nil
+    var codexApprovalLog: CodexApprovalLog? = nil
+    var codexApprovalInterval: TimeInterval = 1
     var afterBind: (@Sendable () -> Void)? = nil
 
     public init() {}
@@ -93,11 +96,15 @@ public final class SidePulseRuntime: @unchecked Sendable {
     private let stateQueueKey = DispatchSpecificKey<Bool>()
     private let persistQueue = DispatchQueue(label: "sidepulse.runtime.latest", qos: .utility)
     private let deviceQueue = DispatchQueue(label: "sidepulse.runtime.devices", qos: .utility)
+    /// Codex's log can be locked or slow, so it is never read on the state queue.
+    private let approvalQueue = DispatchQueue(label: "sidepulse.runtime.approvals", qos: .utility)
     private let shared: RuntimeCache
 
     // MARK: State-queue-only state
 
     private let codexIndex: CodexSessionIndex
+    private let codexApprovalLog: CodexApprovalLog
+    private var approvalPollScheduled = false
     private let engine: StatusEngine
     private let sources: [SourceInfo]
     private var applied: SidePulseSettings
@@ -131,10 +138,12 @@ public final class SidePulseRuntime: @unchecked Sendable {
         self.leds = LedSyncService(settings: { shared.read { $0.ledSettings } }, roots: options.mountRoots,
                                    dryRun: options.dryRun, log: { DiagnosticsLog.shared.log($0) },
                                    keepalive: options.keepaliveRead.map { KeepaliveReader(read: $0) } ?? KeepaliveReader(),
+                                   now: options.now ?? { Date() },
                                    discover: options.deviceDiscovery ?? { DeviceDiscovery.discover(roots: $0) },
                                    writeFile: options.ledWriter ?? LedSyncService.fileWriter)
         let index = CodexSessionIndex(paths: paths)
         self.codexIndex = index
+        self.codexApprovalLog = options.codexApprovalLog ?? CodexApprovalLog(paths: paths)
         self.engine = StatusEngine(config: settings.monitorConfig, codexTitle: { index.title(forSession: $0) })
         self.applied = settings
         self.sources = HookProvider.allCases.map {
@@ -208,6 +217,7 @@ public final class SidePulseRuntime: @unchecked Sendable {
             }
             saveLatest(now: now)
             startTimers()
+            scheduleApprovalPoll()
             refreshLocked(now: now, checkSettings: false)
             DiagnosticsLog.shared.log("runtime: started (\(engine.statuses.count) statuses"
                 + "\(reconciled ? ", recovered from logs" : "")\(options.serveSocket ? ", socket \(paths.socketPath)" : "")"
@@ -334,12 +344,57 @@ public final class SidePulseRuntime: @unchecked Sendable {
     public func ingest(provider: String, line: JSONObject) {
         onState {
             ingestCount += 1
-            guard engine.ingest(provider: provider, line: line) != nil else { return }
-            if running { markLatestDirty() }
-            let now = Date()
-            let snapshot = publishStatuses(now: now)
-            driveOutputs(snapshot, now: now)
-            scheduleNotify()
+            let before = engine.statuses.count
+            let changed = engine.ingest(provider: provider, line: line) != nil
+            scheduleApprovalPoll()
+            // A session found to be internal loses its rows without gaining a new one.
+            guard changed || engine.statuses.count != before else { return }
+            statusesChanged()
+        }
+    }
+
+    private func statusesChanged() {
+        if running { markLatestDirty() }
+        let now = Date()
+        let snapshot = publishStatuses(now: now)
+        driveOutputs(snapshot, now: now)
+        scheduleNotify()
+    }
+
+    /// Shows a finished session as Idle until its next event.
+    public func acknowledge(_ status: AgentStatus) {
+        stateQueue.async { [self] in
+            guard engine.acknowledge(status, now: Date()) else { return }
+            statusesChanged()
+        }
+    }
+
+    // MARK: Codex approvals
+
+    /// Polls only while a Codex prompt is open, since Codex sends no hook when it is answered.
+    private func scheduleApprovalPoll() {
+        guard running, !approvalPollScheduled, !engine.codexApprovals.isEmpty else { return }
+        approvalPollScheduled = true
+        stateQueue.asyncAfter(deadline: .now() + options.codexApprovalInterval) { [weak self] in self?.pollApprovals() }
+    }
+
+    private func pollApprovals() {
+        let approvals = engine.codexApprovals
+        guard running, !approvals.isEmpty else {
+            approvalPollScheduled = false
+            return
+        }
+        approvalQueue.async { [weak self] in
+            guard let self else { return }
+            let decisions = self.codexApprovalLog.decisions(for: approvals)
+            self.stateQueue.async {
+                self.approvalPollScheduled = false
+                guard self.running else { return }
+                // Every decision must reach the engine, not only the first that changes a row.
+                let changes = decisions.compactMap { self.engine.resolve($0.approval, $0.decision) }
+                if !changes.isEmpty { self.statusesChanged() }
+                self.scheduleApprovalPoll()
+            }
         }
     }
 

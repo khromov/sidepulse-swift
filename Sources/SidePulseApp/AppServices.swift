@@ -26,10 +26,12 @@ struct HookOutcome {
 final class AppServices {
     let runtime: SidePulseRuntime
     let updater: AppUpdater?
+    let firmware: FirmwareUpdates
 
     init(runtime: SidePulseRuntime, updater: AppUpdater?) {
         self.runtime = runtime
         self.updater = updater
+        firmware = FirmwareUpdates(runtime: runtime)
     }
 
     var paths: SidePulsePaths { runtime.paths }
