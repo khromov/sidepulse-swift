@@ -38,8 +38,9 @@ In scope:
   - status icon;
   - recent sessions, with Acknowledge Done;
   - Devices menus and a one-row Keep Awake policy switch;
-  - a small SwiftUI Settings window (per-state animations, profiles, timeouts, Dark Hours, firmware upgrades, hooks, the sleep animation and LEDs off on any sleep, eject prevention, launch at login, logs folder, command-line tool, updates).
+  - a small SwiftUI Settings window (per-state animations, profiles, timeouts, Dark Hours, firmware upgrades, hooks, the sleep animation and LEDs off on any sleep, eject prevention, launch at login, logs folder, command-line tool, Stream Deck plugin, updates).
 - The `~/.local/bin/sidepulse` link, which the app keeps pointed at its own CLI, and a check that the user's shell finds it.
+- A Stream Deck plugin with one key action, bundled in the app and installed from Settings.
 - Updates of release builds with Sparkle 2, from a feed published with each GitHub release.
 - CLI: `write`, `status` (with `--watch`), `leds`, `run`, `install`, `uninstall`, `doctor`, `setup`, `app`, `settings`, `hook-log`, `version`, `help`.
 
@@ -102,6 +103,7 @@ SidePulse.app (menu bar)  = SidePulseRuntime + AppKit UI
 sidepulse status     ─▶ asks the app over the socket ({"command":"status"}),
                         or falls back to scanning logs/*.jsonl when the app isn't running
 sidepulse leds/run   ─▶ runs SidePulseRuntime headless in the foreground
+sidepulse-streamdeck ─▶ started by Stream Deck; asks the app for status over the socket
 ```
 
 Antigravity requires a JSON reply on stdout from every hook, so `hook-log` prints
@@ -292,6 +294,70 @@ framework's XPC services, which only sandboxed apps use, and its headers. A
 `Autoupdate` and `Updater.app` are signed one by one, then the framework and
 then the app, without `--deep`, as Sparkle's docs require.
 
+## Stream Deck plugin
+
+`sidepulse-streamdeck` is a helper in `SidePulse.app/Contents/Helpers`, a
+one-line wrapper around `StreamDeckPluginMain.main` in the `SidePulseStreamDeck`
+library. It uses Foundation, Core Graphics, Core Text and ImageIO, no AppKit. It
+is not part of the CLI, because every hook loads that.
+
+- **Bundle.** `Resources/StreamDeck/` holds the manifest and the key's settings
+  page (`ui/status.html`, plain HTML and JS). `build-app.sh` copies them to
+  `Contents/Resources/StreamDeck`, sets the manifest's `Version` to the app
+  version plus `.0`, and draws the manifest's PNGs with `--write-assets`, using
+  the live keys' renderer. The default key image is the logo, not a state,
+  because Stream Deck shows it until the plugin draws.
+- **Registration.** `StreamDeckPlugin` (`SidePulseCore/System`) writes
+  `Plugins/io.sidepulse.swift.streamdeck.sdPlugin` in Stream Deck's Application
+  Support folder: a real folder with a copy of `manifest.json` and symlinks
+  `bin/sidepulse-streamdeck`, `imgs` and `ui` into the bundle. The folder itself
+  is not a symlink, so deleting the plugin in Stream Deck can never delete files
+  inside the signed app. A new folder is built under a temporary name and
+  swapped in with `renamex_np`. The folder counts as ours only when it is real
+  and its `bin/sidepulse-streamdeck` is a link; anything else is `.foreign`,
+  which only the **Install** button replaces.
+- **Launch check.** `updateAtLaunch` compares the manifest's bytes and the link
+  targets with the running bundle and rewrites the folder when they differ. It
+  never installs a missing plugin and never restarts Stream Deck. A SwiftPM
+  build or a translocated app never writes it.
+- **Reload.** `ExecutableWatcher` checks the binary behind the link every 5 s.
+  When two checks in a row see the same new file, the plugin exits, and Stream
+  Deck starts it again about 2 s later from the new app (seen with Stream Deck
+  8.0). Stream Deck reads the manifest when it starts, so a manifest change waits
+  for that.
+- **Restart.** After Install and Uninstall, `StreamDeckApp` quits Stream Deck,
+  waits up to 15 s and reopens it with `--runinbk`, the argument its own login
+  item uses to start without a window. Stream Deck finds new plugins only when it
+  starts, and its `streamdeck://plugins/restart` link works only in developer mode.
+- **Protocol.** Stream Deck starts the binary with `-port -pluginUUID
+  -registerEvent -info`. `StreamDeckSocket` (`URLSessionWebSocketTask` to
+  `ws://127.0.0.1:PORT`, no proxy) registers, delivers events on the main queue
+  and exits the process when Stream Deck closes the socket. `StatusPlugin`
+  handles `willAppear`, `willDisappear`, `didReceiveSettings`, `keyDown` and
+  `systemDidWakeUp`, and sends `setImage` (a PNG data URL, target 0),
+  `showAlert` and `logMessage`. The action UUID, `StatusPlugin.actionUUID`, may
+  never change, because users' keys refer to it.
+- **Status.** While a key is visible, `StatusPlugin` asks the runtime for
+  `status` once a second on a background queue (one request at a time) and
+  shows Off when nothing answers. It forgets the snapshot once no key is
+  visible, so a key shown again never flashes an old state.
+  `StreamDeckTilePresentation` (`SidePulseCore/Presentation`) turns the snapshot
+  into a tile. A single-provider key rebuilds that provider's aggregate with
+  `SnapshotBuilder` from its rows in `statuses` and `staleStatuses` (and the idle
+  timeout from `settings.json`), because the snapshot demotes one provider's
+  finished rows while another is active.
+- **Images.** `TileRenderer` draws on a 144-point canvas (Stream Deck's @2x
+  key). Working and Ask animate at two frames a second, so a few keys stay under
+  Elgato's guideline of 10 updates a second. Rendered images are cached per tile
+  and frame, and a key is sent an image only when it differs from the last one it
+  got; `willAppear` forgets that, because Stream Deck shows the manifest image
+  again after a page switch.
+- **Key press.** `SidePulseOpener` sends `open-settings`; if nothing answers
+  and no runtime runs, it starts the app with the `sidepulse app start` next to
+  its own binary (so the LaunchAgent is used when it is installed) and retries
+  for 5 s. It runs on its own queue, so polling goes on, and a press while one is
+  pending is ignored.
+
 ## Updates
 
 Only a `--distribution` build keeps `SUFeedURL` in its `Info.plist`.
@@ -338,12 +404,13 @@ menu and Settings show no update controls.
 | Settings | `SidePulseCore/Settings/*` | `SidePulseSettings` (tolerant JSON), `DarkHours`, `SettingsStore` (locked update) |
 | Hooks | `SidePulseCore/Hooks/*` | installers (Claude and Antigravity JSON, Codex TOML text, the OpenCode plugin generated from a JS template in `OpenCodePluginInstaller`), `HookInstaller.perform` (install/uninstall dispatch shared by the CLI and the app), `CodexTrust`, `HookDoctor`, `HookRuntime`, `AntigravityHook` (payload and reply), `CodexTranscript`, `OriginDetector`, `HookLogStore` |
 | IPC | `SidePulseCore/IPC/*` | `IPCMessage`, `EventSocketClient`, `EventSocketServer` (accept-order delivery) |
-| System | `SidePulseCore/System/{Power,SleepWatcher,LaunchAgent,SDEjectGuardRule,CLILink}.swift` | battery, keep-awake policy and `ProcessInfo` activity (`KeepAwakeAssertion`), sleep, wake and lid notifications (`SystemSleepWatcher`), launchd, the eject guard's card match and disk daemon pid, the `~/.local/bin/sidepulse` link (`CLILink`, `ShellPATH`, `ShellProfile`) |
+| System | `SidePulseCore/System/{Power,SleepWatcher,LaunchAgent,SDEjectGuardRule,CLILink,StreamDeckPlugin}.swift` | battery, keep-awake policy and `ProcessInfo` activity (`KeepAwakeAssertion`), sleep, wake and lid notifications (`SystemSleepWatcher`), launchd, the eject guard's card match and disk daemon pid, the `~/.local/bin/sidepulse` link (`CLILink`, `ShellPATH`, `ShellProfile`), the folder that registers the plugin with Stream Deck (`StreamDeckPlugin`) |
 | Runtime | `SidePulseCore/Runtime/*` | `LedSyncService`, `SidePulseRuntime` |
-| Presentation | `SidePulseCore/Presentation/*` | UI-agnostic menu/session-row/settings view models (unit-tested, including `CLILinkPresentation`), `HookCLIPath`. The UI's hook state is `ProviderDoctorInfo` (`HookState` is a typealias) |
+| Presentation | `SidePulseCore/Presentation/*` | UI-agnostic menu/session-row/settings view models (unit-tested, including `CLILinkPresentation`, `StreamDeckPluginPresentation` and `StreamDeckTilePresentation`), `HookCLIPath`. The UI's hook state is `ProviderDoctorInfo` (`HookState` is a typealias) |
 | CLI | `SidePulseCLI/*`, `sidepulse/main.swift` | argument parsing and commands; `SidePulseCLI.main(args) -> Int32` |
 | Firmware | `SidePulseFirmware/*` | a library shared by the CLI and the app: `FirmwareTarget` (model and Dot revision), `FirmwareReleases` (release lookup), `FirmwarePackage` (package and checksum checks), `FirmwareUpdateChecker` (cached checks for the app), `FirmwareInstall` and `FirmwareInstallResults` (the app's upgrade and what it shows afterwards), `ZipArchive` (stored/deflate reader whose inflate never exceeds the declared size), `HTTPDownload` (capped GET, injected as `CLIEnvironment.download`) |
-| App | `SidePulseApp/*` | NSStatusItem menu, SwiftUI settings, `SDEjectGuard` (DiskArbitration), `FirmwareUpdates` and `AppUpdater`, the only file that imports Sparkle |
+| Stream Deck | `SidePulseStreamDeck/*`, `sidepulse-streamdeck/main.swift` | the plugin process: `StreamDeckPluginMain`, `StreamDeckSocket`, `StatusPlugin`, `TileRenderer`, `PluginAssets`, `SidePulseOpener`, `ExecutableWatcher` |
+| App | `SidePulseApp/*` | NSStatusItem menu, SwiftUI settings, `SDEjectGuard` (DiskArbitration), `StreamDeckApp` (restarts Stream Deck), `FirmwareUpdates` and `AppUpdater`, the only file that imports Sparkle |
 
 `SidePulseCore` must not import AppKit or SwiftUI, so the hook process starts
 fast.
@@ -354,7 +421,7 @@ fast.
   and only `SidePulseApp` links it; the CLI and `SidePulseCore` have none.
 - Tests use XCTest (`swift test`).
 - Tests never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`,
-  `~/Library/LaunchAgents` or `~/Library/Application Support/SidePulse` (a few legacy-hook tests read
+  `~/Library/LaunchAgents`, Stream Deck's folder or `~/Library/Application Support/SidePulse` (a few legacy-hook tests read
   copies of the real agent configs). Use a temporary directory with
   `SidePulsePaths(environment: [...], home: tmp)` and `SIDEPULSE_HOME`.
 - The hook path writes to stdout only for Antigravity and always exits 0.

@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "sidepulse", targets: ["sidepulse"]),
         .executable(name: "SidePulseApp", targets: ["SidePulseApp"]),
+        .executable(name: "sidepulse-streamdeck", targets: ["sidepulse-streamdeck"]),
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0"),
@@ -22,6 +23,9 @@ let package = Package(
         // All CLI commands live in a library so they can be unit tested.
         .target(name: "SidePulseCLI", dependencies: ["SidePulseCore", "SidePulseFirmware"]),
         .executableTarget(name: "sidepulse", dependencies: ["SidePulseCLI"]),
+        // The Stream Deck plugin, a helper in SidePulse.app that Stream Deck starts.
+        .target(name: "SidePulseStreamDeck", dependencies: ["SidePulseCore"]),
+        .executableTarget(name: "sidepulse-streamdeck", dependencies: ["SidePulseStreamDeck"]),
         .executableTarget(
             name: "SidePulseApp",
             dependencies: [
@@ -38,6 +42,7 @@ let package = Package(
         ),
         .testTarget(name: "SidePulseCoreTests", dependencies: ["SidePulseCore"]),
         .testTarget(name: "SidePulseCLITests", dependencies: ["SidePulseCLI", "SidePulseCore", "SidePulseFirmware"]),
+        .testTarget(name: "SidePulseStreamDeckTests", dependencies: ["SidePulseStreamDeck", "SidePulseCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

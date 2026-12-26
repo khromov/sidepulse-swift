@@ -32,6 +32,7 @@ LINK="$HOME/.local/bin/sidepulse"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 # Fixed path on purpose: never rm -rf a path taken from the environment.
 DATA_DIR="$HOME/Library/Application Support/SidePulse"
+DECK_PLUGIN="$HOME/Library/Application Support/com.elgato.StreamDeck/Plugins/io.sidepulse.swift.streamdeck.sdPlugin"
 USER_ID=$(id -u)
 
 points_into_app() {
@@ -117,6 +118,12 @@ if points_into_app "$LINK"; then
     fi
 elif [ -e "$LINK" ] || [ -L "$LINK" ]; then
     echo "Leaving $LINK (not a SidePulse.app link)"
+fi
+
+# Only the folder the app writes, whose binary links into SidePulse.app.
+if [ -L "$DECK_PLUGIN/bin/sidepulse-streamdeck" ] && [ ! -L "$DECK_PLUGIN" ]; then
+    rm -rf "$DECK_PLUGIN"
+    echo "Removed $DECK_PLUGIN (Stream Deck drops it when it restarts)"
 fi
 
 if [ "$OURS" -eq 1 ]; then

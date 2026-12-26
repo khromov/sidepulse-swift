@@ -16,8 +16,9 @@ Please uninstall the official version using `sidepulse agent-monitor uninstall a
 
 ## Features
 
-- 5.6MB app size (1.8MB zipped download), including the updater
+- 9.6MB app size (3.4MB zipped download), including the updater and the Stream Deck plugin
 - Updates itself from GitHub releases (see [Updates](#updates))
+- Shows agent status on a Stream Deck key (see [Stream Deck](#stream-deck))
 - Under 100MB in memory usage vs >1GB for the official implementation.
 
 <p>
@@ -521,7 +522,7 @@ The Settings window has five tabs:
 
 | Tab        | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| General    | **Idle timeout** (15 min to 4 hours, default 1 hour). **Keep recent sessions for** (12 hours to 7 days, default 48 hours). The Keep Awake policy. **Let Mac sleep on battery below** (0 to 100 % in steps of 5, default 20 %, 0 = off). **Turn off LEDs whenever the Mac sleeps** (off by default; see Sleep below). **SidePulse Pro Eject Prevention** (on by default; see Eject prevention below). **Launch at Login** (adds or removes the LaunchAgent plist). **Open Logs Folder** (reveals `logs/` in Finder). **Command-line tool**: whether `~/.local/bin/sidepulse` runs this app, **Install**, and a check that your shell finds it, with **Add to PATH** when it does not (see Command-line tool below). **Updates**: **Check for updates automatically**, **Download and install updates automatically**, the version and **Check Now** (a build from source shows only its version) |
+| General    | **Idle timeout** (15 min to 4 hours, default 1 hour). **Keep recent sessions for** (12 hours to 7 days, default 48 hours). The Keep Awake policy. **Let Mac sleep on battery below** (0 to 100 % in steps of 5, default 20 %, 0 = off). **Turn off LEDs whenever the Mac sleeps** (off by default; see Sleep below). **SidePulse Pro Eject Prevention** (on by default; see Eject prevention below). **Launch at Login** (adds or removes the LaunchAgent plist). **Open Logs Folder** (reveals `logs/` in Finder). **Command-line tool**: whether `~/.local/bin/sidepulse` runs this app, **Install**, and a check that your shell finds it, with **Add to PATH** when it does not (see Command-line tool below). **Stream Deck plugin**: whether it is installed, with **Install** / **Uninstall** (see [Stream Deck](#stream-deck)). **Updates**: **Check for updates automatically**, **Download and install updates automatically**, the version and **Check Now** (a build from source shows only its version) |
 | Animations | Profile picker: **Signal** (the default: solid blue idle, ember roll while working, solid red when waiting, a red double blink on error, a blue double blink when unknown, solid green when done), **Cyan**, **Ember**, **Neon** or **Purple**. It shows **Current** when your picks match no profile. Per-state pickers for Idle / Ready, Working / Tool / Long Task (shared), Waiting for Input, Blocked / Error, Completed and Unknown. **Mac goes to sleep**, the animation that turns the LEDs off as the Mac sleeps (see Sleep below). **Show** plays a pick on connected Agent-mode devices for 3 seconds, then restores live status                                                                                                                                                                                                                                                                                    |
 | Devices    | For each device: connection state, LED count, firmware version, path, a **Display** switch (Agent Status / Manual), a **Brightness** slider, a firmware upgrade when there is one, the last error or permission notice, and **Remove** when not connected                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Dark Hours | A daily schedule that turns the LEDs off: on or off, the times, the days it starts on, and whether Waiting for Input and Blocked / Error still show (see Dark Hours below) |
@@ -698,6 +699,58 @@ macOS 26 or later, so an older Mac is never offered an update it cannot run.
 Sparkle logs to Console.app. SidePulse writes `app: installing update X.Y.Z`
 and failed checks (`app: update failed: …`) to `app.log`.
 
+## Stream Deck
+
+SidePulse can show agent status on a key of an Elgato Stream Deck. Open
+Settings › General › Stream Deck and click **Install**. This adds the plugin and
+restarts the Stream Deck app (when it is running), because Stream Deck looks for
+new plugins only when it starts. Then drag **Agent Status** from the
+**SidePulse** category onto a key.
+
+| Key       | When                                                                   |
+| --------- | ---------------------------------------------------------------------- |
+| `Ask`     | An agent is waiting for you (a permission prompt, a question), or is Blocked / Error (a failed tool call or turn, a denied permission) |
+| `Working` | An agent is working or running a tool                                  |
+| `Done`    | The last agent finished, within the last 20 minutes                    |
+| `Idle`    | Nothing to report                                                      |
+| `Off`     | SidePulse is not running                                               |
+
+Below the state it shows `N active` when agents are active. Ask fills the whole
+key with orange; the other states keep a dark key with a colored icon. The
+states match the menu-bar icon's, so a failed command mid-turn shows as Ask
+until the agent's next step. Each key has its own settings in the Stream Deck
+app:
+
+- **Agents**: All agents (default), or only Claude Code, Codex, OpenCode or
+  Antigravity. A key for one agent names it above the icon and shows that agent's
+  own state, so its Done stays visible while another agent works.
+- **Animation**: Animate Working and Ask (on by default).
+
+Pressing the key opens SidePulse Settings, like `sidepulse settings`, and starts
+the app first when it is not running (up to 5 s). With a headless `sidepulse run`
+or `sidepulse leds`, or when the app does not start, the key shows Stream Deck's
+alert.
+
+- **What Install writes.** One folder, `io.sidepulse.swift.streamdeck.sdPlugin`,
+  in Stream Deck's plugin folder. It holds a copy of the plugin's `manifest.json`
+  and links to the program, images and settings page inside `SidePulse.app`.
+- **Updates.** Each time SidePulse starts, it compares that folder with its own
+  copy and rewrites it when it differs, for example after an app update or after
+  you moved the app (`app: updated …` in `app.log`). It does not restart Stream
+  Deck then: a running plugin notices the new program within about 10 seconds
+  and quits, and Stream Deck starts it again. A changed manifest applies the
+  next time Stream Deck starts.
+- **Anything else at that path**, such as a `streamdeck link` to a checkout, is
+  replaced only by the **Install** button. Only the link is replaced, never what
+  it points at.
+- **Uninstall** deletes the folder and restarts Stream Deck.
+
+Requirements: Stream Deck 6.9 or later, and a key (dials and touch strips are not
+supported). The plugin asks SidePulse for its status once a second while a key is
+visible, writes no files and connects only to Stream Deck and SidePulse. Its
+messages go to
+`~/Library/Logs/ElgatoStreamDeck/io.sidepulse.swift.streamdeck0.log`.
+
 ## Files & paths
 
 | Path                                                                       | Contents                                                                                                                                                                                                                                                                                                                                                                     |
@@ -714,6 +767,7 @@ and failed checks (`app: update failed: …`) to `app.log`.
 | `~/.local/bin/sidepulse`                                                   | Symlink to `SidePulse.app/Contents/Helpers/sidepulse`, kept pointed at the running app at each launch (and made by `scripts/install.sh`). This is the path written into hook commands when it links into a `SidePulse.app`; otherwise hooks call the bundled CLI directly                                                                                                    |
 | `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/config/hooks.json` | Agent configs. `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME` are honored. Every change backs up the old file as `<file>.bak.<stamp>`, and the newest 3 are kept. A symlinked config (dotfiles) keeps its link, and the real file behind it is updated. A read-only config is never rewritten: install and uninstall fail with `<path> is read-only; make it writable and try again` |
 | `~/.config/opencode/plugins/sidepulse.js`                                  | The SidePulse OpenCode plugin, in OpenCode's global config directory (`$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, as OpenCode resolves it). Install rewrites it and backs up a changed older copy as `sidepulse.js.bak.<stamp>`, which OpenCode does not load. Uninstall deletes it. A file without SidePulse's marker line is never replaced or deleted       |
+| `~/Library/Application Support/com.elgato.StreamDeck/Plugins/io.sidepulse.swift.streamdeck.sdPlugin` | The Stream Deck plugin: a manifest and links into `SidePulse.app`. Written by **Install** in Settings and checked at each launch (see [Stream Deck](#stream-deck)) |
 | `/Volumes/<device>/LEDS.LED`, `STATUS.TXT`, `FIRMWARE.BIN`                 | Device files: the LED program; the status the device generates on every read (read for the firmware version, and every minute on 8-LED devices to keep the SD reader awake); the firmware image, written only by a firmware upgrade |
 
 Environment overrides:
@@ -977,7 +1031,7 @@ device, so only a write to that device counts. When the app is not running,
 ## Development
 
 ```sh
-swift build                                   # CLI, app and core library
+swift build                                   # CLI, app, Stream Deck plugin and core library
 swift test                                    # XCTest suites
 swift run sidepulse --help
 scripts/build-app.sh [--debug]                # build/SidePulse.app
@@ -994,10 +1048,11 @@ AppKit, so the hook process starts fast. An app run from a SwiftPM build
 links into a `SidePulse.app` (or `$SIDEPULSE_CLI_PATH` is set), never with the
 sibling `.build` CLI, and it never changes that link. Opening a bundle such as
 `build/SidePulse.app` does: it points the link at that bundle until another
-copy of SidePulse starts.
+copy of SidePulse starts. An installed Stream Deck plugin follows the running
+bundle in the same way.
 
 The tests use temporary homes and `SIDEPULSE_HOME`. They never modify your real
-`~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/Library/LaunchAgents` or data directory (a few
+`~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/Library/LaunchAgents`, Stream Deck folder or data directory (a few
 legacy-hook tests read copies of your agent configs).
 `PowerKeepAwakeAssertionTests` always run and hold a real power assertion in the
 test process for a moment.
@@ -1084,7 +1139,7 @@ release signed with the same Developer ID certificate can switch to a new key
 ## Uninstall
 
 ```sh
-scripts/uninstall.sh                 # remove hooks, LaunchAgent, app and CLI link
+scripts/uninstall.sh                 # remove hooks, LaunchAgent, app, CLI link and Stream Deck plugin
 scripts/uninstall.sh --purge         # also delete ~/Library/Application Support/SidePulse
 scripts/uninstall.sh --app-dir DIR   # remove the app from DIR (overrides the link and LaunchAgent lookup)
 ```
@@ -1101,7 +1156,8 @@ scripts/uninstall.sh --app-dir DIR   # remove the app from DIR (overrides the li
    identifier is not `io.sidepulse.swift` is left alone with a warning. It
    removes `~/.local/bin/sidepulse` only if the link points into a
    `SidePulse.app`. A CLI that was moved aside during install stays at
-   `sidepulse.previous`.
+   `sidepulse.previous`. It also deletes the Stream Deck plugin folder that
+   SidePulse wrote, which Stream Deck drops when it restarts.
 3. Keeps settings and logs unless you pass `--purge`, which also deletes
    Sparkle's update settings (`defaults delete io.sidepulse.swift`) and
    `~/Library/Caches/io.sidepulse.swift`. If SidePulse is still

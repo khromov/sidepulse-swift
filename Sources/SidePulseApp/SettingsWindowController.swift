@@ -18,6 +18,7 @@ final class SettingsWindowController {
         let window = self.window ?? makeWindow()
         model.reload(includeHooks: true)
         model.refreshCommandLine()
+        model.refreshStreamDeck()
         if window.isMiniaturized {
             window.deminiaturize(nil)
         } else if !window.isVisible {

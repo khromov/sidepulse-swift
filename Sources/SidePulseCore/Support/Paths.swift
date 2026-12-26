@@ -99,6 +99,13 @@ public struct SidePulsePaths: Sendable, Equatable {
     public var antigravityConfigDir: URL { home.appendingPathComponent(".gemini/config", isDirectory: true) }
     public var antigravityHooksFile: URL { antigravityConfigDir.appendingPathComponent("hooks.json") }
 
+    public var streamDeckDir: URL {
+        home.appendingPathComponent("Library/Application Support/com.elgato.StreamDeck", isDirectory: true)
+    }
+    public var streamDeckPluginDir: URL {
+        streamDeckDir.appendingPathComponent("Plugins/\(StreamDeckPlugin.uuid).sdPlugin", isDirectory: true)
+    }
+
     public var launchAgentsDir: URL { home.appendingPathComponent("Library/LaunchAgents", isDirectory: true) }
     public func launchAgentPlist(label: String = SidePulseConstants.launchAgentLabel) -> URL {
         launchAgentsDir.appendingPathComponent("\(label).plist")

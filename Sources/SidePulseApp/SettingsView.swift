@@ -96,6 +96,9 @@ private struct GeneralTab: View {
             Section("Command Line") {
                 CommandLineRows(model: model)
             }
+            Section(StreamDeckPluginPresentation.sectionTitle) {
+                StreamDeckRow(model: model)
+            }
             Section("Updates") {
                 if let updates = model.updates {
                     Toggle("Check for updates automatically", isOn: Binding(
@@ -149,6 +152,32 @@ private struct CommandLineRows: View {
                     Button(CLILinkPresentation.addToPath) { model.addLocalBinToPATH() }
                 }
             }
+        }
+    }
+}
+
+private struct StreamDeckRow: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        let summary = StreamDeckPluginPresentation.summary(model.streamDeck, home: model.services.paths.home)
+        LabeledContent {
+            HStack {
+                if model.streamDeckBusy { ProgressView().controlSize(.small) }
+                Text(summary.status).foregroundStyle(.secondary)
+                if let title = summary.installTitle {
+                    Button(title) { model.performStreamDeck(.install) }
+                        .help(StreamDeckPluginPresentation.installHelp)
+                }
+                if summary.canUninstall {
+                    Button(HookAction.uninstall.label) { model.performStreamDeck(.uninstall) }
+                        .help(StreamDeckPluginPresentation.uninstallHelp)
+                }
+            }
+            .disabled(model.streamDeckBusy)
+        } label: {
+            Text(StreamDeckPluginPresentation.title)
+            Text(summary.detail).textSelection(.enabled)
         }
     }
 }
