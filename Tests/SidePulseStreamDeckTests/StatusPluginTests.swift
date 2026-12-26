@@ -186,4 +186,68 @@ final class StatusPluginTests: XCTestCase {
         XCTAssertEqual(output.events, ["logMessage", "showAlert"])
         XCTAssertEqual(output.messages.last?["context"], .string("key1"))
     }
+
+    /// A reply can arrive after its key is gone; neither it nor its config may be shown on the next appearance.
+    func testAReplyFromBeforeTheKeyDisappearedIsDiscarded() throws {
+        for reappearsFirst in [false, true] {
+            output = CapturedOutput()
+            let replies = Mutex([snapshot([("claude", .waitingForInput)]), snapshot([("claude", .completed)])])
+            let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            let queue = DispatchQueue(label: "plugin"), background = DispatchQueue(label: "status")
+            let source = StatusSource(load: {
+                entered.signal()
+                release.wait()
+                return replies.withLock { $0.removeFirst() }
+            }, monitorConfig: { MonitorConfig() })
+            let opener = SidePulseOpener(requestSettings: { true }, isRunning: { true }, launchApp: { true })
+            let plugin = StatusPlugin(output: output, source: source, opener: opener, queue: queue,
+                                      background: background, usesTimers: false)
+            func finishRequest() {
+                release.signal()
+                background.sync {}
+                queue.sync {}
+            }
+
+            queue.sync { plugin.handle(event("willAppear")) }
+            XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+            queue.sync { plugin.handle(event("willDisappear")) }
+            if reappearsFirst { queue.sync { plugin.handle(event("willAppear")) } }
+            finishRequest()
+            if !reappearsFirst { queue.sync { plugin.handle(event("willAppear")) } }
+            XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "asks again (reappears first: \(reappearsFirst))")
+            XCTAssertEqual(queue.sync { output.images(for: "key1") }, [], "reappears first: \(reappearsFirst)")
+            finishRequest()
+            XCTAssertEqual(queue.sync { output.images(for: "key1") },
+                           [try expectedImage(StreamDeckTile(glyph: .done, label: "Done"))])
+        }
+    }
+
+    func testSwitchingAKeyToOneAgentUsesTheConfiguredIdleTimeout() throws {
+        let config = MonitorConfig(staleAfter: 4 * 3600)
+        let waiting = AgentStatus(provider: "claude", agentID: "claude:session:1", displayName: "s1", mode: .waitingForInput,
+                                  updatedAt: now.addingTimeInterval(-2 * 3600), eventName: "PermissionRequest")
+        let snapshot = SnapshotBuilder.build(statuses: [waiting], config: config, now: now, sources: [])
+        let plugin = StatusPlugin(output: output, source: StatusSource(load: { snapshot }, monitorConfig: { config }),
+                                  opener: SidePulseOpener(requestSettings: { true }, isRunning: { true }, launchApp: { true }),
+                                  background: nil, usesTimers: false)
+        plugin.handle(event("willAppear"))
+        plugin.handle(event("didReceiveSettings", settings: ["provider": .string("claude")]))
+        XCTAssertEqual(output.images(for: "key1").last,
+                       try expectedImage(StreamDeckTile(glyph: .ask, heading: "Claude Code", label: "Ask", detail: "1 active")))
+    }
+
+    /// `reload-settings` can hold the runtime's queue for 2 s while an LED write is stuck.
+    func testABusyRuntimeIsNotShownAsOff() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sp-busy-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let paths = SidePulsePaths(environment: ["SIDEPULSE_HOME": home.path], home: home)
+        try paths.ensureDirectories()
+        let server = EventSocketServer(path: paths.socketPath) { _ in
+            Thread.sleep(forTimeInterval: 2)
+            return Data(MonitorSnapshot.empty().toJSON().serialized().utf8)
+        }
+        try server.start()
+        defer { server.stop() }
+        XCTAssertNotNil(StatusSource.live(paths: paths).load())
+    }
 }

@@ -314,16 +314,16 @@ is not part of the CLI, because every hook loads that.
   is not a symlink, so deleting the plugin in Stream Deck can never delete files
   inside the signed app. A new folder is built under a temporary name and
   swapped in with `renamex_np`. The folder counts as ours only when it is real
-  and its `bin/sidepulse-streamdeck` is a link; anything else is `.foreign`,
-  which only the **Install** button replaces.
+  and its `bin/sidepulse-streamdeck` links into an app's `Contents/Helpers`;
+  anything else is `.foreign`, which only the **Install** button replaces.
 - **Launch check.** `updateAtLaunch` compares the manifest's bytes and the link
   targets with the running bundle and rewrites the folder when they differ. It
   never installs a missing plugin and never restarts Stream Deck. A SwiftPM
   build or a translocated app never writes it.
 - **Reload.** `ExecutableWatcher` checks the binary behind the link every 5 s.
-  When two checks in a row see the same new file, the plugin exits, and Stream
-  Deck starts it again about 2 s later from the new app (seen with Stream Deck
-  8.0). Stream Deck reads the manifest when it starts, so a manifest change waits
+  When two checks in a row see the same new file, or the same file in a new
+  place, the plugin exits, and Stream Deck starts it again about 2 s later from
+  the new app (seen with Stream Deck 8.0). Stream Deck reads the manifest when it starts, so a manifest change waits
   for that.
 - **Restart.** After Install and Uninstall, `StreamDeckApp` quits Stream Deck,
   waits up to 15 s and reopens it with `--runinbk`, the argument its own login
@@ -339,8 +339,9 @@ is not part of the CLI, because every hook loads that.
   never change, because users' keys refer to it.
 - **Status.** While a key is visible, `StatusPlugin` asks the runtime for
   `status` once a second on a background queue (one request at a time) and
-  shows Off when nothing answers. It forgets the snapshot once no key is
-  visible, so a key shown again never flashes an old state.
+  shows Off when nothing answers within 3 s, longer than a `reload-settings` can
+  hold the runtime. It forgets the snapshot once no key is visible and discards a
+  reply still on its way, so a key shown again never flashes an old state.
   `StreamDeckTilePresentation` (`SidePulseCore/Presentation`) turns the snapshot
   into a tile. A single-provider key rebuilds that provider's aggregate with
   `SnapshotBuilder` from its rows in `statuses` and `staleStatuses` (and the idle

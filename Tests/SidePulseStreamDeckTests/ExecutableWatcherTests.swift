@@ -35,6 +35,17 @@ final class ExecutableWatcherTests: XCTestCase {
         XCTAssertTrue(watcher.wasReplaced())
     }
 
+    /// Moving SidePulse.app keeps its inode, but the plugin's path to the CLI beside it is gone.
+    func testReportsABinaryThatMoved() throws {
+        var watcher = ExecutableWatcher(path: link.path)
+        let moved = directory.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: directory.appendingPathComponent("old"), to: moved)
+        XCTAssertFalse(watcher.wasReplaced())
+        try relink(to: moved)
+        XCTAssertFalse(watcher.wasReplaced())
+        XCTAssertTrue(watcher.wasReplaced())
+    }
+
     func testIgnoresAMissingOrUnrunnableBinary() throws {
         var watcher = ExecutableWatcher(path: link.path)
         try relink(to: directory.appendingPathComponent("gone"))

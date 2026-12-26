@@ -120,10 +120,14 @@ elif [ -e "$LINK" ] || [ -L "$LINK" ]; then
     echo "Leaving $LINK (not a SidePulse.app link)"
 fi
 
-# Only the folder the app writes, whose binary links into SidePulse.app.
-if [ -L "$DECK_PLUGIN/bin/sidepulse-streamdeck" ] && [ ! -L "$DECK_PLUGIN" ]; then
-    rm -rf "$DECK_PLUGIN"
-    echo "Removed $DECK_PLUGIN (Stream Deck drops it when it restarts)"
+# Only the folder the app writes, whose binary links into the app.
+if [ ! -L "$DECK_PLUGIN" ]; then
+    case "$(readlink "$DECK_PLUGIN/bin/sidepulse-streamdeck" 2>/dev/null || true)" in
+        *.app/Contents/Helpers/sidepulse-streamdeck)
+            rm -rf "$DECK_PLUGIN"
+            echo "Removed $DECK_PLUGIN (Stream Deck drops it when it restarts)"
+            ;;
+    esac
 fi
 
 if [ "$OURS" -eq 1 ]; then

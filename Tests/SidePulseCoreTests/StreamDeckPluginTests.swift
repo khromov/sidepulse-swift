@@ -108,6 +108,15 @@ final class StreamDeckPluginTests: XCTestCase {
         XCTAssertFalse(try updateAtLaunch(app))
     }
 
+    func testAFolderWhoseBinaryLinksOutsideAnAppIsForeign() throws {
+        let other = tmp.appendingPathComponent("checkout/bin/sidepulse-streamdeck")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("bin/sidepulse-streamdeck"),
+                                                   withDestinationURL: other)
+        XCTAssertEqual(state(), .foreign(target: nil))
+        XCTAssertFalse(try updateAtLaunch(app))
+    }
+
     func testUninstallLeavesTheAppAlone() throws {
         try StreamDeckPlugin.uninstall(paths: paths)
         try StreamDeckPlugin.install(paths: paths, runningExecutable: app.path)

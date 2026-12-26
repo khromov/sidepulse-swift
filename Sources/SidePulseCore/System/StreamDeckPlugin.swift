@@ -61,8 +61,8 @@ public enum StreamDeckPlugin {
             return isDirectory(paths.streamDeckDir) ? .notInstalled : .streamDeckMissing
         }
         guard type == S_IFDIR else { return .foreign(target: linkTarget(folder)) }
-        // A packaged plugin has a real executable here.
-        guard linkTarget(folder.appendingPathComponent(executableLink)) != nil else { return .foreign(target: nil) }
+        guard let executable = linkTarget(folder.appendingPathComponent(executableLink)),
+              executable.hasSuffix(".app/Contents/Helpers/\(executableName)") else { return .foreign(target: nil) }
         let current = (try? Data(contentsOf: folder.appendingPathComponent(manifestName))) == contents.manifest
             && contents.links.allSatisfy { linkTarget(folder.appendingPathComponent($0.path)) == $0.target }
         return current ? .installed : .outdated

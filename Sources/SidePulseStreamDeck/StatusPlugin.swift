@@ -16,7 +16,8 @@ public struct StatusSource {
         let settings = SettingsStore(url: paths.settingsFile)
         return StatusSource(
             load: {
-                guard let reply = EventSocketClient.request("status", socketPath: socket, timeout: 1),
+                // Longer than the 2 s a `reload-settings` can hold the runtime; a missing runtime still fails at once.
+                guard let reply = EventSocketClient.request("status", socketPath: socket, timeout: 3),
                       let json = try? JSONValue.parse(reply) else { return nil }
                 return MonitorSnapshot.fromJSON(json)
             },
@@ -65,6 +66,8 @@ public final class StatusPlugin {
     private var config = MonitorConfig()
     private var loaded = false
     private var loading = false
+    /// Set when the last key disappears during a request, whose reply must not be shown later.
+    private var discardsReply = false
     private(set) var opening = false
     private(set) var frame = 0
     private var pollTimer: DispatchSourceTimer?
@@ -102,6 +105,7 @@ public final class StatusPlugin {
                 // A key shown again later must not flash a status that is minutes old.
                 loaded = false
                 snapshot = nil
+                discardsReply = loading
             }
             updateTimers()
         case "didReceiveSettings":
@@ -124,16 +128,19 @@ public final class StatusPlugin {
     func refresh() {
         guard !loading, !keys.isEmpty else { return }
         loading = true
-        let needsConfig = keys.values.contains { $0.provider != nil }
         let source = self.source
         perform(on: background, { () -> (MonitorSnapshot?, MonitorConfig?) in
             let snapshot = source.load()
-            return (snapshot, needsConfig && snapshot != nil ? source.monitorConfig() : nil)
+            return (snapshot, snapshot != nil ? source.monitorConfig() : nil)
         }, then: { [weak self] in self?.statusLoaded($0.0, config: $0.1) })
     }
 
     func statusLoaded(_ snapshot: MonitorSnapshot?, config: MonitorConfig?) {
         loading = false
+        if discardsReply {
+            discardsReply = false
+            return refresh()
+        }
         loaded = true
         self.snapshot = snapshot
         if let config { self.config = config }
