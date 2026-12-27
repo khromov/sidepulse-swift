@@ -1243,3 +1243,5 @@ agent status rules are derived from the MIT-licensed Python
 [sidepulse](https://github.com/inteliwear/sidepulse) by Peter Kuhar, and
 `share/sidepulse-pro.mp4` is cut from that repository's demo video. The Geist font
 in `share/fonts` is under the [SIL Open Font License](share/fonts/OFL.txt).
+`share/antigravity.svg` is Google's logo, from
+[Antigravity's press page](https://antigravity.google/press).
