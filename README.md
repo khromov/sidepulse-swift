@@ -1077,7 +1077,7 @@ swift run sidepulse --help
 scripts/build-app.sh [--debug]                # build/SidePulse.app
 SIDEPULSE_CODESIGN_IDENTITY="…" scripts/build-app.sh   # sign with a certificate
 scripts/make-icon.sh                          # Resources/AppIcon.svg → AppIcon.icns (needs Google Chrome)
-node scripts/release-image.mjs                # animated release card → share/VERSION.webp and .gif (see Release images)
+node scripts/release-image.mjs                # animated release card → share/VERSION.webp, .gif and .mp4 (see Release images)
 scripts/release.sh                            # notarized dist/SidePulse-VERSION.zip (see Releasing)
 scripts/appcast.sh dist/SidePulse-VERSION.zip NOTES.md   # signed update feed dist/appcast.xml
 SIDEPULSE_HOME=/tmp/sp swift run sidepulse status --offline
@@ -1186,13 +1186,14 @@ preview them, run `python3 -m http.server` in the repository root and open
 `RELEASES` array.
 
 ```sh
-node scripts/release-image.mjs                   # newest release → share/VERSION.webp and .gif
-node scripts/release-image.mjs --layout bento    # the other layout
+node scripts/release-image.mjs                   # newest release → share/VERSION.webp, .gif and .mp4
+node scripts/release-image.mjs --layout bento    # the other layout → share/VERSION-bento.*
+node scripts/release-image.mjs --out ~/Desktop   # write the files somewhere else
 node scripts/release-image.mjs --still 1.2       # one PNG, at 1.2 s into the animation
 ```
 
 The script needs Node 22 or later, Google Chrome, and `brew install ffmpeg webp`.
-Use the WebP on GitHub, and the GIF where animated WebP isn't supported.
+Use the WebP on GitHub, the MP4 on social media, and the GIF where neither plays.
 
 `share/sidepulse-pro.mp4` is cut from the demo video on
 [sidepulse.io](https://sidepulse.io), cropped to leave out its captions. If you

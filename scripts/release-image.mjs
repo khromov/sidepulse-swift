@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Renders a release card from share/index.html as an animated WebP and GIF: opens the card in
+// Renders a release card from share/index.html as an animated WebP, a GIF and an MP4: opens the card in
 // headless Chrome over the DevTools protocol, steps its clip frame by frame and encodes the
 // captures. Needs Node 22+, Google Chrome (or $CHROME), ffmpeg and img2webp (brew install ffmpeg webp).
 //
-//   node scripts/release-image.mjs                    # newest release → share/VERSION.webp and .gif
+//   node scripts/release-image.mjs                    # newest release → share/VERSION.webp, .gif and .mp4
 //   node scripts/release-image.mjs --layout bento --version 0.4.0 --out /tmp/cards
 //   node scripts/release-image.mjs --still 1.2       # one PNG, at 1.2 s into the clip
 
@@ -149,18 +149,24 @@ try {
 			await capture(ms / 1000, file);
 			frames.push(file);
 		}
-		// The paper's greys crowd the small LED colours out of a GIF palette, so its input gets bars of them, blinking because stats_mode=diff counts only what changes.
+		// The greys crowd small colours (the LEDs', the Antigravity logo's) out of a GIF palette, so its input gets bars of them, blinking because stats_mode=diff counts only what changes.
 		const colors = await evaluate(`['--ask', '--working', '--done'].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name))`);
-		const bars = colors.flatMap((color) => [color, `${color}@0.5`]).map((color, i) => `drawbox=x=${i * 24}:w=24:h=ih:c=${color}:t=fill:enable='mod(n,2)'`);
+		const bars = [...colors, '#4285f4', '#ea4335'].flatMap((color) => [color, `${color}@0.5`]).map((color, i) => `drawbox=x=${i * 24}:w=24:h=ih:c=${color}:t=fill:enable='mod(n,2)'`);
 		await Promise.all([
 			run('img2webp', ['-loop', '0', '-d', String(FRAME_MS), '-lossy', '-q', '80', '-m', '4', ...frames, '-o', `${base}.webp`]),
 			run('ffmpeg', [
 				'-v', 'error', '-y', '-framerate', String(1000 / FRAME_MS), '-i', join(work, '%04d.png'),
 				'-vf', `scale=${GIF_WIDTH}:-1:flags=lanczos,split[a][b];[a]${bars.join(',')},palettegen=max_colors=224:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle`,
 				`${base}.gif`
+			]),
+			run('ffmpeg', [
+				'-v', 'error', '-y', '-framerate', String(1000 / FRAME_MS), '-i', join(work, '%04d.png'),
+				'-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+				'-r', '25', '-c:v', 'libx264', '-crf', '18', '-movflags', '+faststart',
+				`${base}.mp4`
 			])
 		]);
-		console.log(`${size(`${base}.webp`)}\n${size(`${base}.gif`)}`);
+		for (const type of ['webp', 'gif', 'mp4']) console.log(size(`${base}.${type}`));
 	}
 } finally {
 	cleanup();
