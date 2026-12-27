@@ -19,6 +19,7 @@ swift test --filter StatusEngineTests/testAggregatesHighestPriorityStatus   # on
 swift run sidepulse --help
 SIDEPULSE_HOME=/tmp/sp swift run sidepulse status --offline   # CLI against a throwaway data root
 scripts/build-app.sh [--debug]                # build/SidePulse.app (ad-hoc signed unless SIDEPULSE_CODESIGN_IDENTITY)
+scripts/make-icon.sh                          # Resources/AppIcon.svg → AppIcon.icns (needs Google Chrome)
 scripts/install.sh [--no-setup] [--sign ID]   # build, install to ~/Applications, link ~/.local/bin/sidepulse, run setup
 scripts/release.sh [--sign ID] [--notary-profile NAME]   # Developer ID + notarize + staple → dist/SidePulse-VERSION.zip
 scripts/appcast.sh dist/SidePulse-VERSION.zip [NOTES.md]  # EdDSA-signed Sparkle feed → dist/appcast.xml

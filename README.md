@@ -512,7 +512,8 @@ your projects' `CLAUDE.md` or `AGENTS.md`.
 
 ## Menu-bar app
 
-`SidePulse.app` is a menu-bar-only app with no Dock icon. The icon is an SF
+`SidePulse.app` is a menu-bar-only app with no Dock icon. Finder, System Settings
+and the update window show its app icon, a cat with an LED collar. The menu-bar icon is an SF
 Symbol for the aggregate state: Idle, Working, Done or Ask. Working spins and
 Ask pulses. Core Animation draws these frames in the window server, so SidePulse
 itself does no work per frame. With several displays, only one menu bar animates
@@ -1075,6 +1076,7 @@ swift test                                    # XCTest suites
 swift run sidepulse --help
 scripts/build-app.sh [--debug]                # build/SidePulse.app
 SIDEPULSE_CODESIGN_IDENTITY="…" scripts/build-app.sh   # sign with a certificate
+scripts/make-icon.sh                          # Resources/AppIcon.svg → AppIcon.icns (needs Google Chrome)
 scripts/release.sh                            # notarized dist/SidePulse-VERSION.zip (see Releasing)
 scripts/appcast.sh dist/SidePulse-VERSION.zip NOTES.md   # signed update feed dist/appcast.xml
 SIDEPULSE_HOME=/tmp/sp swift run sidepulse status --offline

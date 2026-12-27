@@ -301,6 +301,11 @@ an ad-hoc grant does not survive a rebuild. `release.sh` uses
 timestamp) with a Developer ID identity. It then notarizes and staples the app
 and zips it to `dist/SidePulse-VERSION.zip`.
 
+The app icon is drawn in `Resources/AppIcon.svg`. `scripts/make-icon.sh` renders it to
+`Resources/AppIcon.icns`, which is committed so builds need no SVG renderer, and
+`build-app.sh` copies it to `Contents/Resources`. After changing the SVG, run the
+script and commit both files.
+
 `build-app.sh` also copies `Sparkle.framework` from the SwiftPM build into
 `Contents/Frameworks` (the app links it through the
 `@executable_path/../Frameworks` rpath in `Package.swift`). It deletes the

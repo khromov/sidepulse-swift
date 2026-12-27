@@ -11,6 +11,8 @@
 	<string>SidePulse</string>
 	<key>CFBundleExecutable</key>
 	<string>SidePulse</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.sidepulse.swift</string>
 	<key>CFBundleInfoDictionaryVersion</key>
