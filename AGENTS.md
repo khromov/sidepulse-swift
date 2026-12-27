@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to coding agents, such as Claude Code, when working with code in this repository.
 
 SidePulse (Swift) is a `sidepulse` CLI plus a macOS menu-bar app. Together they show Claude Code, Codex, OpenCode and Antigravity agent status on SidePulse LED devices: the Pro has 8 LEDs and the Dot has 2. Both devices are FAT volumes, and the LEDs are driven by writing a small DSL to `LEDS.LED`, or on a Pro by sending it through reads of `setup.html`. The project is a lightweight port of the Python project at `../sidepulse`. Where behavior is unclear, the Python sources in `../sidepulse/src/sidepulse/` are the ground truth.
 
