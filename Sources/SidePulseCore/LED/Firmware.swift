@@ -6,7 +6,6 @@ public enum DeviceStatusFile {
     public static let fileName = "STATUS.TXT"
     public static let keepaliveReadLimit = 4096
     public static let statusReadLimit = 65_536
-    static let blockSize = 512
 
     public static func url(forVolume root: URL) -> URL {
         root.appendingPathComponent(fileName, isDirectory: false)
@@ -15,51 +14,15 @@ public enum DeviceStatusFile {
     /// Reads past the page cache so every read reaches the card: a cached read neither keeps an SD
     /// reader awake nor shows firmware installed since the volume was mounted.
     public static func read(_ url: URL, limit: Int = keepaliveReadLimit) throws -> Data {
-        guard let fd = try LedWriter.openRegularFile(url.path, flags: O_RDONLY) else {
-            errno = ENOENT
-            throw FileUtil.posixError("Could not open \(url.path)")
-        }
-        defer { close(fd) }
-        guard fcntl(fd, F_NOCACHE, 1) != -1, fcntl(fd, F_RDAHEAD, 0) != -1 else {
-            throw FileUtil.posixError("Could not bypass the cache for \(url.path)")
-        }
-        try invalidateCache(fd, path: url.path)
-
-        // Despite F_NOCACHE, a read into an unaligned buffer goes through the cache.
-        var allocated: UnsafeMutableRawPointer?
-        let failure = posix_memalign(&allocated, Int(getpagesize()), Int(getpagesize()))
-        guard failure == 0, let buffer = allocated else {
-            errno = failure
-            throw FileUtil.posixError("Could not read \(url.path)")
-        }
-        defer { free(buffer) }
-
-        var data = Data()
-        while data.count < limit {
-            let count = pread(fd, buffer, blockSize, off_t(data.count))
-            if count < 0 {
-                if errno == EINTR { continue }
-                throw FileUtil.posixError("Could not read \(url.path)")
+        try UncachedFile.reading(url) { file in
+            try file.dropCache()
+            var data = Data()
+            while data.count < limit {
+                let block = try file.readBlock(at: data.count)
+                data.append(block)
+                if block.count < UncachedFile.blockSize { break }
             }
-            data.append(buffer.assumingMemoryBound(to: UInt8.self), count: count)
-            if count < blockSize { break }
-        }
-        return data
-    }
-
-    /// F_NOCACHE does not evict pages that an earlier cached read (Finder, `cat`) left behind.
-    private static func invalidateCache(_ fd: Int32, path: String) throws {
-        var info = stat()
-        guard fstat(fd, &info) == 0 else { throw FileUtil.posixError("Could not read \(path)") }
-        let size = Int(info.st_size)
-        guard size > 0 else { return }
-        guard let mapping = mmap(nil, size, PROT_READ, MAP_SHARED, fd, 0), mapping != MAP_FAILED else {
-            throw FileUtil.posixError("Could not map \(path)")
-        }
-        defer { munmap(mapping, size) }
-        // The mapping is never touched, which would read the pages back in.
-        guard msync(mapping, size, MS_INVALIDATE) == 0 else {
-            throw FileUtil.posixError("Could not drop the cached copy of \(path)")
+            return data
         }
     }
 }
@@ -151,6 +114,25 @@ public struct FirmwareInfo: Sendable, Equatable {
         ["1.1.17", "8fe3e5b3f168", "2026-11-22T20:18:07Z"],
     ]
 
+    /// The first Pro firmware that can make its card mount read-only.
+    public static let readOnlyVersion = "1.1.18"
+
+    /// Takes LED programs and firmware through `setup.html`.
+    public var supportsReadChannel: Bool { model == .pro && Self.isVersion(version, atLeast: (1, 1, 0)) }
+
+    public var supportsReadOnlyCard: Bool { model == .pro && Self.isVersion(version, atLeast: (1, 1, 18)) }
+
+    /// As in Python, a pre-release of the wanted version is too old and an unreadable version counts as old.
+    static func isVersion(_ version: String, atLeast wanted: (UInt, UInt, UInt)) -> Bool {
+        let release = version.prefix { $0 != "+" }
+        let parts = release.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let numbers = (parts[0].hasPrefix("v") ? parts[0].dropFirst() : parts[0])
+            .split(separator: ".", omittingEmptySubsequences: false).map { UInt($0) }
+        guard (2...3).contains(numbers.count), let major = numbers[0], let minor = numbers[1],
+              let patch = numbers.count == 3 ? numbers[2] : 0 else { return false }
+        return (major, minor, patch) == wanted ? parts.count == 1 : (major, minor, patch) > wanted
+    }
+
     public static func read(volume root: URL) throws -> FirmwareInfo {
         try read(volume: root, askUSB: DotUSB.info(forVolume:))
     }
@@ -181,6 +163,14 @@ public enum FirmwareWriter {
     /// Unlike a LEDS.LED write, a failed sync fails the transfer, because the device applies the image
     /// once it has landed.
     public static func write(_ payload: Data, toVolume root: URL) throws {
+        if isReadOnly(root), ReadChannel.isPresent(onVolume: root) {
+            do {
+                _ = try ReadChannel.open(volume: root) { try $0.send(payload, to: .firmware) }
+            } catch {
+                throw transferFailure(error)
+            }
+            return
+        }
         let target = root.appendingPathComponent(fileName, isDirectory: false)
         let isNew = !FileManager.default.fileExists(atPath: target.path)
         guard let fd = try LedWriter.openRegularFile(target.path, flags: O_WRONLY | O_CREAT) else {
@@ -203,7 +193,12 @@ public enum FirmwareWriter {
         }
     }
 
-    private static func transferFailure(_ error: NSError) -> FirmwareError {
+    private static func isReadOnly(_ root: URL) -> Bool {
+        var info = statfs()
+        return statfs(root.path, &info) == 0 && info.f_flags & UInt32(MNT_RDONLY) != 0
+    }
+
+    private static func transferFailure(_ error: Error) -> FirmwareError {
         FirmwareError("Firmware transfer did not finish: \(error.localizedDescription). Keep the device connected "
             + "for at least 10 seconds, then reconnect it and check its version before retrying.")
     }

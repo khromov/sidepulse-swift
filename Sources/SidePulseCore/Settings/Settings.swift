@@ -44,6 +44,8 @@ public struct SidePulseSettings: Sendable, Equatable {
     public var sleepPolicy: SleepPolicy = .agents
     public var minBatteryPercent: Double = 20
     public var sdEjectGuard = true
+    /// Makes the SidePulse Pro's own firmware offer its card read-only.
+    public var proReadOnly = true
     /// Closing the lid always turns the LEDs off; this also does it when the Mac sleeps with the lid open.
     public var ledsOffOnAnySleep = false
     /// One of `AnimationLibrary.sleepAnimationIDs`; profiles leave it alone.
@@ -80,6 +82,9 @@ public struct SidePulseSettings: Sendable, Equatable {
         }
         if let enabled = root["sd_eject_guard"]?.objectValue?["enabled"]?.boolValue {
             settings.sdEjectGuard = enabled
+        }
+        if let enabled = root["pro_read_only"]?.objectValue?["enabled"]?.boolValue {
+            settings.proReadOnly = enabled
         }
         let sleepLeds = root["sleep_leds"]?.objectValue ?? JSONObject()
         if let enabled = sleepLeds["off_on_any_sleep"]?.boolValue {
@@ -121,6 +126,7 @@ public struct SidePulseSettings: Sendable, Equatable {
             "policy": .string(sleepPolicy.rawValue),
         ])
         root["sd_eject_guard"] = .object(["enabled": .bool(sdEjectGuard)])
+        root["pro_read_only"] = .object(["enabled": .bool(proReadOnly)])
         root["sleep_leds"] = .object([
             "animation": .string(sleepAnimationID),
             "off_on_any_sleep": .bool(ledsOffOnAnySleep),

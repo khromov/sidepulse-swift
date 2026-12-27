@@ -229,6 +229,12 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 if case .failed(let message) = device.firmwareUpdate { state.toolTip = message }
                 submenu.addItem(state)
             }
+            if let storage = device.storageLabel { submenu.addItem(label(storage)) }
+            if let warning = device.firmwareWarning {
+                let item = label("Firmware too old: update to \(FirmwareInfo.readOnlyVersion) or newer")
+                item.toolTip = warning
+                submenu.addItem(item)
+            }
         }
 
         var errorLabel: NSMenuItem?

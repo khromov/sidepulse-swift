@@ -26,11 +26,15 @@ public final class LedSyncService: @unchecked Sendable {
     private let now: @Sendable () -> Date
     private let discover: @Sendable ([URL]?) -> [DeviceCandidate]
     private let writeFile: FileWriter
+    private let channel: LedChannel
+    /// Keeps each Pro's saved storage mode in step with the setting; off for one-shot commands.
+    private let managesStorage: Bool
     private let readFirmware: @Sendable (URL) throws -> FirmwareInfo
     /// Seconds after which a running write or keepalive read counts as stuck.
     let stallNotice: TimeInterval
     /// A failed firmware read (no STATUS.TXT, or no permission yet) is tried again this often.
     static let firmwareRetryInterval: TimeInterval = 60
+    static let storageRetryInterval: TimeInterval = 60
     /// After a firmware image, the version is read again this often for up to `rereadWindow`.
     static let rereadInterval: TimeInterval = 10
     static let rereadWindow: TimeInterval = 60
@@ -62,6 +66,7 @@ public final class LedSyncService: @unchecked Sendable {
         var keepaliveError: String?
         var firmware: [String: FirmwareRead] = [:]
         var firmwareChanged = false
+        var storage: [String: StorageStatus] = [:]
         /// Work runs only while open and in the generation it was queued in.
         var outputOpen = true
         var generation = 0
@@ -86,15 +91,48 @@ public final class LedSyncService: @unchecked Sendable {
     // I/O-queue-only state.
     private var controllers: [String: AgentLedController] = [:]
     private var lastDisplay: [String: LedDisplay] = [:]
-    private var lastWritten: [String: String] = [:]
+    private var lastWritten: [String: LastProgram] = [:]
+    private var storageChecks: [String: StorageCheck] = [:]
     private var wasDark = false
     static let darkAnimationID = "immediate-off"
+
+    private struct LastProgram {
+        var program: String
+        /// Set for a program sent through the channel, which macOS does not see in `LEDS.LED`.
+        var receipt: Receipt?
+    }
+
+    private struct Receipt {
+        var transferID: UInt32
+        /// `LEDS.LED` as it was, because a program that something else writes there takes over the LEDs.
+        var file: FileStamp?
+    }
+
+    private struct FileStamp: Equatable {
+        var size: off_t
+        var seconds: Int
+        var nanoseconds: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { return nil }
+            size = info.st_size; seconds = info.st_mtimespec.tv_sec; nanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+
+    private struct StorageCheck {
+        var wanted: StorageMode
+        var firmware: String
+        var at: TimeInterval
+        var settled: Bool
+    }
 
     public convenience init(settings: @escaping @Sendable () -> SidePulseSettings,
                             roots: [URL]? = nil,
                             dryRun: Bool = false,
-                            log: @escaping @Sendable (String) -> Void = { _ in }) {
-        self.init(settings: settings, roots: roots, dryRun: dryRun, log: log, keepalive: KeepaliveReader())
+                            log: @escaping @Sendable (String) -> Void = { _ in },
+                            channel: LedChannel = .live) {
+        self.init(settings: settings, roots: roots, dryRun: dryRun, log: log, keepalive: KeepaliveReader(), channel: channel)
     }
 
     init(settings: @escaping @Sendable () -> SidePulseSettings,
@@ -106,6 +144,8 @@ public final class LedSyncService: @unchecked Sendable {
          now: @escaping @Sendable () -> Date = { Date() },
          discover: @escaping @Sendable ([URL]?) -> [DeviceCandidate] = { DeviceDiscovery.discover(roots: $0) },
          writeFile: @escaping FileWriter = LedSyncService.fileWriter,
+         channel: LedChannel = .live,
+         managesStorage: Bool = false,
          readFirmware: @escaping @Sendable (URL) throws -> FirmwareInfo = { try FirmwareInfo.read(volume: $0) },
          stallNotice: TimeInterval = 2) {
         self.settingsProvider = settings
@@ -117,6 +157,8 @@ public final class LedSyncService: @unchecked Sendable {
         self.now = now
         self.discover = discover
         self.writeFile = writeFile
+        self.channel = channel
+        self.managesStorage = managesStorage
         self.readFirmware = readFirmware
         self.stallNotice = stallNotice
     }
@@ -142,6 +184,7 @@ public final class LedSyncService: @unchecked Sendable {
                 state.errors[id] = nil
                 state.clearErrors[id] = nil
             }
+            state.storage = state.storage.filter { previous[$0.key] == signatures[$0.key] }
             state.signatures = signatures
             return (found.filter { previous[$0.id] == nil }, removed, true)
         }
@@ -202,6 +245,11 @@ public final class LedSyncService: @unchecked Sendable {
                 if let info, logVersion {
                     let model = info.model.productName == device.displayName ? "" : "is a \(info.model.productName) that "
                     log("devices: \(device.displayName) (\(device.root.path)) \(model)runs firmware \(info.version)")
+                    if let warning = FirmwarePresentation.readOnlyWarning(info, wantsReadOnly: settingsProvider().proReadOnly) {
+                        log("devices: \(device.displayName) (\(device.root.path)): \(warning)")
+                    }
+                    // The storage mode waits for the version, which can arrive after the first sync.
+                    if managesStorage, let mode = shared.withLock({ $0.latestMode }) { requestSync(mode: mode) }
                 } else if firstFailure, let failure {
                     log("devices: no firmware version for \(device.displayName) (\(device.root.path)): \(failure)")
                 }
@@ -217,7 +265,7 @@ public final class LedSyncService: @unchecked Sendable {
     /// still being saved.
     public func deviceInfos(settings: SidePulseSettings) -> [DeviceInfo] {
         let (devices, errors) = shownErrors()
-        let firmware = shared.withLock { $0.firmware.compactMapValues(\.info) }
+        let (firmware, storage) = shared.withLock { ($0.firmware.compactMapValues(\.info), $0.storage) }
         var infos: [DeviceInfo] = []
         var seen = Set<String>()
         for device in devices where seen.insert(device.id).inserted {
@@ -225,7 +273,7 @@ public final class LedSyncService: @unchecked Sendable {
                                     connected: true, display: settings.display(forDevice: device.id),
                                     brightness: settings.brightness(forDevice: device.id),
                                     ledCount: device.ledCount, lastError: errors[device.id],
-                                    firmware: firmware[device.id]))
+                                    firmware: firmware[device.id], storage: storage[device.id]))
         }
         for entry in settings.devices where seen.insert(entry.id).inserted {
             let root = URL(fileURLWithPath: DeviceDiscovery.expandTilde(entry.path), isDirectory: true)
@@ -524,11 +572,15 @@ public final class LedSyncService: @unchecked Sendable {
             }
             return (state.devices, state.resetIDs)
         }
-        for id in resetIDs { controllers[id] = nil }
+        for id in resetIDs {
+            controllers[id] = nil
+            storageChecks[id] = nil
+        }
         // Forget devices that are gone (their controllers were reset by the poll).
         let ids = Set(devices.map(\.id))
         lastDisplay = lastDisplay.filter { ids.contains($0.key) }
         lastWritten = lastWritten.filter { ids.contains($0.key) }
+        storageChecks = storageChecks.filter { ids.contains($0.key) }
 
         let settings = settingsProvider()
         let dark = settings.darkHours.isDark(for: mode, at: now())
@@ -539,6 +591,8 @@ public final class LedSyncService: @unchecked Sendable {
         let animationID = dark ? Self.darkAnimationID : settings.animationID(for: mode)
         var results: [String: LedSyncResult] = [:]
         for device in devices {
+            // Before the LED write, because the device remembers only its latest transfer.
+            if managesStorage { applyStorageMode(settings.proReadOnly ? .readonly : .on, to: device, generation: generation) }
             let display = settings.display(forDevice: device.id)
             if lastDisplay[device.id] != display {
                 controllers[device.id] = nil
@@ -551,14 +605,16 @@ public final class LedSyncService: @unchecked Sendable {
             guard !isHeld(device.id) else { continue }
             shared.withLock { $0.clearErrors[device.id] = nil }
             let controller = controller(for: device)
+            controller.isCurrent = { [unowned self] in isShowing($0, on: device) }
             controller.brightness = settings.brightness(forDevice: device.id)
             let result = controller.sync(mode: mode, animationID: animationID) { [self] program in
                 try write(program, to: device, display: .agent, generation: generation, when: { !isOffForSleep })
             }
             results[device.id] = result
             if result.changed {
-                log("leds: \(dryRun ? "would write" : "wrote") \(mode.displayState.label) (\(animationID)) "
-                    + "to \(device.displayName) at \(device.target.path)")
+                let readOnly = lastWritten[device.id]?.receipt != nil
+                log("leds: \(dryRun ? "would write" : readOnly ? "sent" : "wrote") \(mode.displayState.label) (\(animationID)) "
+                    + "to \(device.displayName) at \(readOnly ? device.root.path : device.target.path)")
             }
             record(error: result.error, for: device)
         }
@@ -623,7 +679,7 @@ public final class LedSyncService: @unchecked Sendable {
             throw LedError.writeFailed("\(deviceID) is not connected.")
         }
         controllers[deviceID] = nil
-        guard !dryRun, let expected = lastWritten[deviceID] else { return false }
+        guard !dryRun, let expected = lastWritten[deviceID]?.program else { return false }
         do {
             let written = try write("off", to: device, display: .manual, generation: generation, ifHolding: expected,
                                     when: { true })
@@ -669,7 +725,7 @@ public final class LedSyncService: @unchecked Sendable {
             shared.withLock { $0.writesStarted[device.id] = nil }
         }
         do {
-            let written = try writeFile(program, device.target, expected) {
+            let check = { [self] in
                 // Entered before the check: a settings change made before
                 // `waitForWrites` is either seen here or waited for there.
                 group.enter()
@@ -677,12 +733,66 @@ public final class LedSyncService: @unchecked Sendable {
                 return isCurrent(generation) && !isHeld(device.id)
                     && settingsProvider().display(forDevice: device.id) == display && wanted()
             }
-            if written { lastWritten[device.id] = program }
-            return written
+            switch try transport(for: device) {
+            case .file:
+                guard try writeFile(program, device.target, expected, check) else { return false }
+                lastWritten[device.id] = LastProgram(program: program)
+            case .channel:
+                if let expected, !isShowing(expected, on: device) { return false }
+                let file = FileStamp(device.target)
+                guard let id = try channel.send(program, device.root, check) else { return false }
+                lastWritten[device.id] = LastProgram(program: program, receipt: Receipt(transferID: id, file: file))
+            }
+            return true
         } catch LedError.accessDenied(let detail) {
             let shown = shared.withLock { $0.errors[device.id] ?? $0.clearErrors[device.id] }
             if shown != Self.accessDeniedMessage { log("leds: \(device.displayName) (\(device.root.path)): \(detail)") }
             throw LedError.writeFailed(Self.accessDeniedMessage)
+        }
+    }
+
+    private func knownFirmware(_ device: DeviceCandidate) -> FirmwareInfo? {
+        shared.withLock { state in
+            state.firmware[device.id].flatMap { $0.signature == state.signatures[device.id] ? $0.info : nil }
+        }
+    }
+
+    private func transport(for device: DeviceCandidate) throws -> LedTransport {
+        let firmware = try knownFirmware(device) ?? LedTransport.firmware(for: device.target, read: readFirmware)
+        return LedTransport.preferred(for: device.target, firmware: firmware)
+    }
+
+    /// Also notices that the card lost power, for example while the Mac slept, because it forgets its last transfer.
+    private func isShowing(_ program: String, on device: DeviceCandidate) -> Bool {
+        guard let last = lastWritten[device.id], let receipt = last.receipt else { return LedWriter.read(device.target) == program }
+        return last.program == program && FileStamp(device.target) == receipt.file
+            && (try? channel.showing(device.root)) == receipt.transferID
+    }
+
+    private func applyStorageMode(_ wanted: StorageMode, to device: DeviceCandidate, generation: Int) {
+        guard !dryRun, isCurrent(generation), !isHeld(device.id), let firmware = knownFirmware(device),
+              LedTransport.preferred(for: device.target, firmware: firmware) == .channel else { return }
+        let now = clock()
+        if let last = storageChecks[device.id], last.wanted == wanted, last.firmware == firmware.version,
+           last.settled || now - last.at < Self.storageRetryInterval { return }
+        storageChecks[device.id] = StorageCheck(wanted: wanted, firmware: firmware.version, at: now, settled: false)
+        do {
+            var status = try channel.storage(device.root, nil)
+            if let current = status, current.saved != wanted {
+                status = try channel.storage(device.root, wanted)
+                guard status?.saved == wanted else { throw LedError.writeFailed("the device kept its old setting") }
+                log("devices: \(device.displayName) (\(device.root.path)) will mount "
+                    + "\(wanted == .readonly ? "read-only" : "writable") once reinserted")
+            }
+            storageChecks[device.id]?.settled = true
+            shared.withLock { state in
+                guard state.storage[device.id] != status else { return }
+                state.storage[device.id] = status
+                state.firmwareChanged = true
+            }
+        } catch {
+            log("devices: could not switch \(device.displayName) (\(device.root.path)) to "
+                + "\(wanted.rawValue) storage: \(ErrorText.describe(error))")
         }
     }
 

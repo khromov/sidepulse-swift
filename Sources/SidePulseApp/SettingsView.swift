@@ -84,6 +84,12 @@ private struct GeneralTab: View {
                     Text(MenuText.ejectPrevention)
                     Text(MenuText.ejectPreventionHelp)
                 }
+                Toggle(isOn: Binding(
+                    get: { model.settings.proReadOnly },
+                    set: { enabled in model.update { $0.proReadOnly = enabled } })) {
+                    Text(FirmwarePresentation.readOnlyCard)
+                    Text(FirmwarePresentation.readOnlyCardHelp)
+                }
             }
             Section("General") {
                 Toggle(MenuText.launchAtLogin, isOn: Binding(
@@ -364,6 +370,14 @@ private struct DeviceSettingsRow: View {
             } else if let text = FirmwarePresentation.label(update) {
                 Text(text).font(.caption).foregroundStyle(.secondary).help(failureMessage(update))
             }
+        }
+        if device.connected, let storage = device.storage {
+            Text(FirmwarePresentation.storageLabel(storage)).font(.caption).foregroundStyle(.secondary)
+        }
+        if device.connected, let warning = device.firmware.flatMap({
+            FirmwarePresentation.readOnlyWarning($0, wantsReadOnly: model.settings.proReadOnly)
+        }) {
+            Text(warning).font(.caption).foregroundStyle(.orange)
         }
         if let error = device.lastError, !error.isEmpty {
             Text("Error: \(error)")

@@ -50,12 +50,15 @@ enum LedsCommand: CLICommand {
             let id = WriteCommand.discoveredDevice(forTarget: target, env: env)?.id ?? WriteCommand.deviceID(forTarget: target)
             let controller = AgentLedController(target: target, brightness: settings.brightness(forDevice: id),
                                                 dryRun: dryRun)
-            let result = controller.sync(mode: mode, animationID: settings.animationID(for: mode))
+            let result = controller.sync(mode: mode, animationID: settings.animationID(for: mode)) { program in
+                _ = try WriteCommand.send(program, to: target, env)
+                return true
+            }
             env.stdout.line(LedsText.render(result, snapshot: snapshot, dryRun: dryRun))
             return result.error == nil ? ExitCode.ok : ExitCode.usage
         }
 
-        let service = LedSyncService(settings: { settings }, roots: env.mountRoots, dryRun: dryRun)
+        let service = LedSyncService(settings: { settings }, roots: env.mountRoots, dryRun: dryRun, channel: env.channel)
         service.pollDevices()
         let devices = service.connectedDevices.sorted { $0.id < $1.id }
         guard !devices.isEmpty else {

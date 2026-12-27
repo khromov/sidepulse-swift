@@ -26,6 +26,10 @@ private final class SettingsBox: @unchecked Sendable {
     }
 }
 
+private extension DispatchQueue {
+    static var currentLabel: String { String(cString: __dispatch_queue_get_label(nil)) }
+}
+
 final class RuntimeLedSyncServiceTests: XCTestCase {
     private var world: RuntimeWorld!
     private var box: SettingsBox!
@@ -47,12 +51,14 @@ final class RuntimeLedSyncServiceTests: XCTestCase {
                              clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                              now: @escaping @Sendable () -> Date = { Date() },
                              writer: @escaping LedSyncService.FileWriter = LedSyncService.fileWriter,
+                             channel: LedChannel = .live, managesStorage: Bool = false,
                              readFirmware: @escaping @Sendable (URL) throws -> FirmwareInfo = { try FirmwareInfo.read(volume: $0) },
                              stallNotice: TimeInterval = 2) -> LedSyncService {
         let box = self.box!
         let logs = self.logs!
         return LedSyncService(settings: { box.value }, roots: [world.mounts], dryRun: dryRun,
                               log: { logs.append($0) }, keepalive: keepalive, clock: clock, now: now, writeFile: writer,
+                              channel: channel, managesStorage: managesStorage,
                               readFirmware: readFirmware, stallNotice: stallNotice)
     }
 
@@ -83,6 +89,182 @@ final class RuntimeLedSyncServiceTests: XCTestCase {
         time.withLock { $0.addTimeInterval(2 * 3600) }
         service.syncNow(mode: .blockedError)
         XCTAssertEqual(world.program("PulseDot"), RuntimePrograms.expected(.blockedError, ledCount: 2, brightness: 128))
+    }
+
+    // MARK: Read-only channel
+
+    /// A Pro whose `setup.html` answers.
+    private final class FakePro: @unchecked Sendable {
+        private let lock = NSLock()
+        private var programs: [String] = []
+        private var last: UInt32?
+        private var modes: [StorageMode] = []
+        private var status: StorageStatus? = StorageStatus(saved: .on, active: .on)
+        private var error: LedError?
+
+        private func locked<T>(_ body: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try body() }
+        var sent: [String] { locked { programs } }
+        var modesSet: [StorageMode] { locked { modes } }
+        /// Losing power forgets the last transfer.
+        func restart() { locked { last = nil } }
+        func fail(_ error: LedError?) { locked { self.error = error } }
+        func dropStorageSupport() { locked { status = nil } }
+
+        var channel: LedChannel {
+            LedChannel(send: { program, _, shouldSend in
+                guard shouldSend() else { return nil }
+                return try self.locked {
+                    if let error = self.error { throw error }
+                    self.programs.append(program)
+                    self.last = UInt32(self.programs.count + self.modes.count)
+                    return self.last
+                }
+            }, showing: { _ in self.locked { self.last } }, storage: { _, change in
+                self.locked {
+                    guard self.status != nil, let change else { return self.status }
+                    self.modes.append(change)
+                    self.last = nil
+                    self.status?.saved = change
+                    return self.status
+                }
+            })
+        }
+    }
+
+    private func addPro(_ version: String = "1.1.18", controlFile: Bool = true) throws {
+        let volume = world.addDevice("SidePulse")
+        try "release_version \(version)\nserial SPP-1\n".write(to: volume.appendingPathComponent("STATUS.TXT"), atomically: false, encoding: .utf8)
+        if controlFile { try Data(count: 9728).write(to: volume.appendingPathComponent("setup.html")) }
+    }
+
+    /// Regression: after the Mac slept, writing to the card failed with EIO until it was remounted.
+    func testAProIsDrivenWithoutWritingToItsCard() throws {
+        try addPro()
+        let pro = FakePro(), id = world.deviceID("SidePulse")
+        let service = makeService(channel: pro.channel)
+        service.pollDevices()
+        let working = RuntimePrograms.expected(.working, ledCount: 8)
+        XCTAssertEqual(service.syncNow(mode: .working)[id]?.changed, true)
+        XCTAssertEqual(service.syncNow(mode: .working)[id]?.changed, false)
+        XCTAssertEqual(pro.sent, [working])
+
+        pro.restart()
+        service.syncNow(mode: .working)
+        XCTAssertEqual(pro.sent, [working, working], "a card that lost power gets its program again")
+
+        world.overwrite("SidePulse", with: "#FF00FF pulse")
+        service.syncNow(mode: .working)
+        XCTAssertEqual(pro.sent.count, 3, "so does one that something else wrote to")
+        XCTAssertEqual(world.program("SidePulse"), "#FF00FF pulse", "the card itself is never written")
+
+        service.preview(animationID: "kitt", seconds: 0)
+        service.waitUntilIdle()
+        XCTAssertEqual(pro.sent.count, 5)
+        XCTAssertEqual(pro.sent.last, working, "the preview's own program does not count as current")
+
+        box.update { $0.setDisplay(.manual, forDevice: id) }
+        XCTAssertTrue(try clear(service, id))
+        XCTAssertEqual(pro.sent.last, "off")
+    }
+
+    func testManualClearLeavesAProgramFromElsewhere() throws {
+        try addPro()
+        let pro = FakePro(), id = world.deviceID("SidePulse")
+        let service = makeService(channel: pro.channel)
+        service.pollDevices()
+        service.syncNow(mode: .working)
+        _ = try pro.channel.send("#FF00FF", world.mounts) { true }
+        box.update { $0.setDisplay(.manual, forDevice: id) }
+        XCTAssertFalse(try clear(service, id))
+        XCTAssertEqual(pro.sent.last, "#FF00FF")
+    }
+
+    func testAChannelFailureNeverFallsBackToTheCard() throws {
+        try addPro()
+        let pro = FakePro(), id = world.deviceID("SidePulse")
+        pro.fail(.writeFailed("no answer"))
+        let service = makeService(channel: pro.channel)
+        service.pollDevices()
+        XCTAssertEqual(service.syncNow(mode: .working)[id]?.error, "no answer")
+        XCTAssertEqual(world.program("SidePulse"), "boot")
+        pro.fail(nil)
+        XCTAssertNil(service.syncNow(mode: .completed)[id]?.error)
+        XCTAssertEqual(world.program("SidePulse"), "boot")
+    }
+
+    func testAnUnreadableStatusIsAnErrorRatherThanAWrite() throws {
+        try addPro()
+        let service = makeService(channel: FakePro().channel, readFirmware: { _ in throw LedError.writeFailed("I/O error") })
+        service.pollDevices()
+        XCTAssertEqual(service.syncNow(mode: .working)[world.deviceID("SidePulse")]?.error, "I/O error")
+        XCTAssertEqual(world.program("SidePulse"), "boot")
+    }
+
+    func testOldFirmwareAndMissingControlFilesStillGetTheFile() throws {
+        for (version, controlFile) in [("1.0.5", true), ("1.1.18", false)] {
+            try addPro(version, controlFile: controlFile)
+            let pro = FakePro()
+            let service = makeService(channel: pro.channel, managesStorage: true)
+            service.pollDevices()
+            service.syncNow(mode: .working)
+            XCTAssertEqual(world.program("SidePulse"), RuntimePrograms.expected(.working, ledCount: 8), version)
+            XCTAssertEqual(pro.sent, [])
+            XCTAssertEqual(pro.modesSet, [])
+            XCTAssertTrue(runtimeWait { self.logs.items.contains { $0.contains("runs firmware \(version)") } })
+            world.removeDevice("SidePulse")
+        }
+        XCTAssertTrue(runtimeWait { self.logs.items.contains { $0.contains("Firmware 1.0.5 is too old") } }, "\(logs.items)")
+    }
+
+    func testTheCardFollowsTheReadOnlySetting() throws {
+        try addPro()
+        let pro = FakePro(), id = world.deviceID("SidePulse")
+        box.update { $0.setDisplay(.manual, forDevice: id) }
+        let service = makeService(channel: pro.channel, managesStorage: true)
+        service.pollDevices()
+        XCTAssertTrue(runtimeWait { self.deviceInfos(service).first?.firmware != nil })
+        _ = service.checkDeviceStatus()
+        service.syncNow(mode: .working)
+        service.syncNow(mode: .completed)
+        service.waitUntilIdle()
+        XCTAssertEqual(pro.modesSet, [.readonly], "Manual devices too, and only once")
+        XCTAssertEqual(deviceInfos(service).first?.storage, StorageStatus(saved: .readonly, active: .on))
+        XCTAssertTrue(service.checkDeviceStatus(), "an open menu refreshes")
+
+        box.update { $0.proReadOnly = false }
+        service.syncNow(mode: .working)
+        XCTAssertEqual(pro.modesSet, [.readonly, .on])
+        XCTAssertEqual(pro.sent, [])
+    }
+
+    func testTheCardIsSwitchedAsSoonAsItsFirmwareIsKnown() throws {
+        try addPro()
+        let pro = FakePro(), known = DispatchSemaphore(value: 0)
+        let service = makeService(channel: pro.channel, managesStorage: true, readFirmware: { root in
+            guard !Thread.isMainThread, DispatchQueue.currentLabel == "sidepulse.leds.firmware" else { return try FirmwareInfo.read(volume: root) }
+            known.wait()
+            return try FirmwareInfo.read(volume: root)
+        })
+        service.pollDevices()
+        service.syncNow(mode: .working)
+        XCTAssertEqual(pro.modesSet, [])
+        known.signal()
+        XCTAssertTrue(runtimeWait { pro.modesSet == [.readonly] && pro.sent.count == 2 }, "without waiting for the next sync")
+    }
+
+    func testStorageIsLeftAloneWithoutSupportOrInOneShotCommands() throws {
+        try addPro("1.1.17")
+        let old = FakePro(), oneShot = FakePro()
+        old.dropStorageSupport()
+        for (pro, manages) in [(old, true), (oneShot, false)] {
+            let service = makeService(channel: pro.channel, managesStorage: manages)
+            service.pollDevices()
+            XCTAssertTrue(runtimeWait { self.deviceInfos(service).first?.firmware != nil })
+            service.syncNow(mode: .working)
+            XCTAssertEqual(pro.modesSet, [])
+            XCTAssertEqual(pro.sent.count, 1)
+            XCTAssertNil(deviceInfos(service).first?.storage)
+        }
     }
 
     // MARK: Firmware updates

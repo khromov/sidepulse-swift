@@ -15,12 +15,15 @@ public struct DeviceInfo: Sendable, Equatable, Identifiable {
     public var lastError: String?
     /// Nil until `STATUS.TXT` has been read from the connected device.
     public var firmware: FirmwareInfo?
+    /// Nil unless the device can make its card read-only.
+    public var storage: StorageStatus?
 
     public init(id: String, name: String, root: URL, target: URL, connected: Bool, display: LedDisplay,
-                brightness: Int, ledCount: Int, lastError: String? = nil, firmware: FirmwareInfo? = nil) {
+                brightness: Int, ledCount: Int, lastError: String? = nil, firmware: FirmwareInfo? = nil,
+                storage: StorageStatus? = nil) {
         self.id = id; self.name = name; self.root = root; self.target = target; self.connected = connected
         self.display = display; self.brightness = brightness; self.ledCount = ledCount; self.lastError = lastError
-        self.firmware = firmware
+        self.firmware = firmware; self.storage = storage
     }
 }
 
@@ -55,6 +58,7 @@ public struct RuntimeOptions: Sendable {
     var deviceDiscovery: (@Sendable ([URL]?) -> [DeviceCandidate])? = nil
     var keepaliveRead: (@Sendable (URL) throws -> Void)? = nil
     var ledWriter: LedSyncService.FileWriter? = nil
+    var ledChannel: LedChannel = .live
     var now: (@Sendable () -> Date)? = nil
     var codexApprovalLog: CodexApprovalLog? = nil
     var codexApprovalInterval: TimeInterval = 1
@@ -140,7 +144,8 @@ public final class SidePulseRuntime: @unchecked Sendable {
                                    keepalive: options.keepaliveRead.map { KeepaliveReader(read: $0) } ?? KeepaliveReader(),
                                    now: options.now ?? { Date() },
                                    discover: options.deviceDiscovery ?? { DeviceDiscovery.discover(roots: $0) },
-                                   writeFile: options.ledWriter ?? LedSyncService.fileWriter)
+                                   writeFile: options.ledWriter ?? LedSyncService.fileWriter,
+                                   channel: options.ledChannel, managesStorage: true)
         let index = CodexSessionIndex(paths: paths)
         self.codexIndex = index
         self.codexApprovalLog = options.codexApprovalLog ?? CodexApprovalLog(paths: paths)
