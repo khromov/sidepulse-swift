@@ -1077,6 +1077,7 @@ swift run sidepulse --help
 scripts/build-app.sh [--debug]                # build/SidePulse.app
 SIDEPULSE_CODESIGN_IDENTITY="…" scripts/build-app.sh   # sign with a certificate
 scripts/make-icon.sh                          # Resources/AppIcon.svg → AppIcon.icns (needs Google Chrome)
+node scripts/release-image.mjs                # animated release card → share/VERSION.webp, .gif and .mp4 (see Release images)
 scripts/release.sh                            # notarized dist/SidePulse-VERSION.zip (see Releasing)
 scripts/appcast.sh dist/SidePulse-VERSION.zip NOTES.md   # signed update feed dist/appcast.xml
 SIDEPULSE_HOME=/tmp/sp swift run sidepulse status --offline
@@ -1177,6 +1178,28 @@ in `Resources/Info.plist`. Keep a backup:
 release signed with the same Developer ID certificate can switch to a new key
 (Sparkle's [key rotation](https://sparkle-project.org/documentation/#rotating-signing-keys)).
 
+### Release images
+
+`share/index.html` draws an animated card for each release, in two layouts. To
+preview them, run `python3 -m http.server` in the repository root and open
+`http://localhost:8000/share/`. A new release is a new entry at the top of its
+`RELEASES` array.
+
+```sh
+node scripts/release-image.mjs                   # newest release → share/VERSION.webp, .gif and .mp4
+node scripts/release-image.mjs --layout bento    # the other layout → share/VERSION-bento.*
+node scripts/release-image.mjs --out ~/Desktop   # write the files somewhere else
+node scripts/release-image.mjs --still 1.2       # one PNG, at 1.2 s into the animation
+```
+
+The script needs Node 22 or later, Google Chrome, and `brew install ffmpeg webp`.
+Use the WebP on GitHub, the MP4 on social media, and the GIF where neither plays.
+
+`share/sidepulse-pro.mp4` is cut from the demo video on
+[sidepulse.io](https://sidepulse.io), cropped to leave out its captions. If you
+replace it, update `TIMELINE` in `share/index.html`, which says when the LEDs
+change colour.
+
 ## Uninstall
 
 ```sh
@@ -1218,4 +1241,8 @@ for the hooks, and `sidepulse app uninstall` for launch at login.
 
 MIT. See [LICENSE](LICENSE). The built-in LED animations, animation profiles and
 agent status rules are derived from the MIT-licensed Python
-[sidepulse](https://github.com/inteliwear/sidepulse) by Peter Kuhar.
+[sidepulse](https://github.com/inteliwear/sidepulse) by Peter Kuhar, and
+`share/sidepulse-pro.mp4` is cut from that repository's demo video. The Geist font
+in `share/fonts` is under the [SIL Open Font License](share/fonts/OFL.txt).
+`share/antigravity.svg` is Google's logo, from
+[Antigravity's press page](https://antigravity.google/press).
