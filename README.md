@@ -29,7 +29,9 @@ Please uninstall the official version using `sidepulse agent-monitor uninstall a
 ## Spec
 
 Both mount as FAT volumes. You drive the LEDs by writing a small program to
-`LEDS.LED` on the volume. The DSL is documented in the Python repo's
+`LEDS.LED` on the volume. A Pro also takes programs through reads of its
+`setup.html`, which is how SidePulse drives it (see [Read-only
+Pro](#read-only-pro)). The DSL is documented in the Python repo's
 [`LEDS_FORMAT.md`](https://github.com/inteliwear/sidepulse/blob/main/LEDS_FORMAT.md).
 
 ### Differences from the Python version
@@ -60,8 +62,8 @@ sleep helper and the Lid Open animations, status history and charts, audit and
 decision-log export, the virtual SidePulse Notch device, WASM previews, the
 custom animation editor and profile import/export, transcript fallback
 monitoring, terminal resume/focus from session rows, `sidepulse update` (the
-release app updates itself instead), hiding a Dot's drive or making a drive
-read-only (`sidepulse storage`), and support for Cursor, Grok, Junie, T3 Code,
+release app updates itself instead), hiding a Dot's drive (`sidepulse storage
+off`), and support for Cursor, Grok, Junie, T3 Code,
 Herdr and terminal status codes (OSC 7501).
 
 ## Requirements
@@ -216,6 +218,7 @@ for `leds` without `--once`. An option that takes a value never takes the next
 | `leds`      | Mirror agent status to the LEDs (headless)                                     |
 | `run`       | Run the headless SidePulse runtime in the foreground (`leds` without `--once`) |
 | `firmware`  | Show or upgrade the firmware of a SidePulse device                             |
+| `storage`   | Show or change whether a SidePulse Pro's card is read-only                     |
 | `install`   | Install agent hooks (Claude Code, Codex, OpenCode, Antigravity)                |
 | `uninstall` | Remove agent hooks                                                             |
 | `doctor`    | Check hook installation and the app                                            |
@@ -252,6 +255,11 @@ argument is given.
   a discovered device prints a warning and switches nothing. A running app is
   asked to reload its settings (up to 3 s); if it is still writing to the
   device, a warning is printed and the write goes ahead.
+
+A program for a Pro on firmware 1.1 or newer goes through `setup.html` and
+prints `Sent N bytes to <volume> through setup.html`. Older Pro firmware, a Dot
+and any other `--file-name` get the file, and old Pro firmware also a warning to
+update it.
 
 **`sidepulse leds [--once] [--dry-run] [--device PATH] [--interval SECONDS]`**
 Without `--once`, runs the SidePulse runtime in the foreground until Ctrl-C.
@@ -301,8 +309,9 @@ mounted. Right before writing it reads `STATUS.TXT`
 again and stops if the device changed during the download. Afterwards, leave
 the device connected for at least 10 seconds while it applies the update and
 restarts, then run `sidepulse firmware version`. A Dot remounts by itself after
-the restart; reconnect a device whose drive does not come back. The upgrade
-needs a writable volume.
+the restart; reconnect a device whose drive does not come back. A Pro whose card
+is mounted read-only gets the image through `setup.html` instead, which takes a
+few minutes. A Dot needs a writable volume.
 
 - `--device PATH`: the device volume, or a file on it such as its `LEDS.LED`.
 - `--json`: `version` only. Prints a JSON array of `model`, `version`, `serial`
@@ -316,6 +325,16 @@ needs a writable volume.
   reported, the others continue, and the exit code is 1.
 - `--dry-run`: `upgrade` only. Downloads and verifies the package without
   writing it.
+
+**`sidepulse storage status|readonly|on [--json]`**
+Shows or changes whether the card of every connected Pro is read-only (see
+[Read-only Pro](#read-only-pro)). `readonly` and `on` also change the app's
+setting, which would otherwise switch the card back. The Pro saves the mode and
+applies it once the card is reinserted; until then the output says `Card becomes
+read-only when reinserted`. Needs Pro firmware 1.1.18 or newer.
+
+- `--json`: prints an array of `serial`, `device`, `saved`, `active` and
+  `reinsert_required`.
 
 **`sidepulse install [claude|codex|opencode|antigravity|all]... [--dry-run] [--no-trust]`**
 With no provider named, installs hooks for each agent that looks installed (see
@@ -522,7 +541,7 @@ The Settings window has five tabs:
 
 | Tab        | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| General    | **Idle timeout** (15 min to 4 hours, default 1 hour). **Keep recent sessions for** (12 hours to 7 days, default 48 hours). The Keep Awake policy. **Let Mac sleep on battery below** (0 to 100 % in steps of 5, default 20 %, 0 = off). **Turn off LEDs whenever the Mac sleeps** (off by default; see Sleep below). **SidePulse Pro Eject Prevention** (on by default; see Eject prevention below). **Launch at Login** (adds or removes the LaunchAgent plist). **Open Logs Folder** (reveals `logs/` in Finder). **Command-line tool**: whether `~/.local/bin/sidepulse` runs this app, **Install**, and a check that your shell finds it, with **Add to PATH** when it does not (see Command-line tool below). **Stream Deck plugin**: whether it is installed, with **Install** / **Uninstall** (see [Stream Deck](#stream-deck)). **Updates**: **Check for updates automatically**, **Download and install updates automatically**, the version and **Check Now** (a build from source shows only its version) |
+| General    | **Idle timeout** (15 min to 4 hours, default 1 hour). **Keep recent sessions for** (12 hours to 7 days, default 48 hours). The Keep Awake policy. **Let Mac sleep on battery below** (0 to 100 % in steps of 5, default 20 %, 0 = off). **Turn off LEDs whenever the Mac sleeps** (off by default; see Sleep below). **SidePulse Pro Eject Prevention** (on by default; see Eject prevention below). **Keep SidePulse Pro Read-Only** (on by default; see Read-only Pro below). **Launch at Login** (adds or removes the LaunchAgent plist). **Open Logs Folder** (reveals `logs/` in Finder). **Command-line tool**: whether `~/.local/bin/sidepulse` runs this app, **Install**, and a check that your shell finds it, with **Add to PATH** when it does not (see Command-line tool below). **Stream Deck plugin**: whether it is installed, with **Install** / **Uninstall** (see [Stream Deck](#stream-deck)). **Updates**: **Check for updates automatically**, **Download and install updates automatically**, the version and **Check Now** (a build from source shows only its version) |
 | Animations | Profile picker: **Signal** (the default: solid blue idle, ember roll while working, solid red when waiting, a red double blink on error, a blue double blink when unknown, solid green when done), **Cyan**, **Ember**, **Neon** or **Purple**. It shows **Current** when your picks match no profile. Per-state pickers for Idle / Ready, Working / Tool / Long Task (shared), Waiting for Input, Blocked / Error, Completed and Unknown. **Mac goes to sleep**, the animation that turns the LEDs off as the Mac sleeps (see Sleep below). **Show** plays a pick on connected Agent-mode devices for 3 seconds, then restores live status                                                                                                                                                                                                                                                                                    |
 | Devices    | For each device: connection state, LED count, firmware version, path, a **Display** switch (Agent Status / Manual), a **Brightness** slider, a firmware upgrade when there is one, the last error or permission notice, and **Remove** when not connected                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Dark Hours | A daily schedule that turns the LEDs off: on or off, the times, the days it starts on, and whether Waiting for Input and Blocked / Error still show (see Dark Hours below) |
@@ -559,6 +578,27 @@ variants.
   that `off` fails, the error stays on the device until it is synced in Agent
   mode again. `sidepulse write --manual` switches a device to Manual from the
   CLI.
+- <a id="read-only-pro"></a>**Read-only Pro.** The SD reader cuts the Pro's power
+  while the Mac sleeps. macOS can then remember a different state of the card
+  than the card itself, and every write fails with `Input/output error` until the
+  card is remounted. So SidePulse never writes LED programs to the card of a Pro on
+  firmware 1.1 or newer. It sends them through `setup.html`: the firmware watches which parts of
+  that file are read, and takes the program from the pattern. The app also
+  notices when the card has restarted and sends the program again. If the
+  channel fails, the error shows on the device and is retried; SidePulse does not
+  fall back to writing the file. Another program that keeps reading `setup.html`,
+  such as a preview, blocks the channel meanwhile. The firmware saves the program
+  into `LEDS.LED` itself, but macOS shows the old contents until a remount.
+  **Keep SidePulse Pro Read-Only** (Settings > General, on by default) goes
+  further: it saves a setting on the Pro that makes its card mount read-only on
+  every computer, so nothing else on the Mac can write to it either. This needs
+  firmware 1.1.18 and applies once you take the card out and put it back in. Turn
+  it off to edit files on the card, such as `INIT.LED`; the app then makes the
+  card writable again, also after a reinsert. `sidepulse storage` does the same.
+  The device's submenu and the Devices tab show the card's mode.
+  When a connected Pro's firmware is too old for this, the app says so once each
+  time it starts and offers the upgrade. Until then, firmware older than 1.1 is
+  driven by writing `LEDS.LED`.
 - **Permission.** A device whose write or keepalive read has been stuck for
   over 2 s, normally on the macOS removable-volume prompt, shows
   `Error: Waiting for macOS permission to access this device — check for a
@@ -1001,10 +1041,9 @@ device, so only a write to that device counts. When the app is not running,
 
 - Per-device settings are keyed by mount path, so a volume remounted as
   "PulseDot 1" is treated as a new device.
-- A volume mounted read-only, for example by a device-management policy, gets
-  no LED updates. The Python version falls back to firmware 1.1's other
-  channels there (USB control requests for the Dot, reads of `setup.html` for
-  the Pro); this port does not.
+- A Dot mounted read-only, for example by a device-management policy, gets no LED
+  updates. The Python version falls back to USB control requests there; this port
+  does not.
 - A Codex `[[hooks.<Event>]]` group that mixes a user handler with a SidePulse
   handler is removed as a whole on install and uninstall. If the group holds a
   key SidePulse does not write, such as `statusMessage`, they refuse instead.

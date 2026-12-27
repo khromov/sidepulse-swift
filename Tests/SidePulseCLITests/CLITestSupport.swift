@@ -89,7 +89,9 @@ final class CLIHarness {
         try? fm.createDirectory(at: applicationsDir, withIntermediateDirectories: true)
         clock = now
 
-        var variables = ["SIDEPULSE_HOME": stateDir.path, "HOME": home.path, "SIDEPULSE_CLI_PATH": Self.cliPath]
+        // Without mount roots of its own, a command would reach a real device under /Volumes.
+        var variables = ["SIDEPULSE_HOME": stateDir.path, "HOME": home.path, "SIDEPULSE_CLI_PATH": Self.cliPath,
+                         "SIDEPULSE_MOUNT_ROOTS": root.appendingPathComponent("mounts").path]
         variables.merge(extra) { $1 }
         let paths = SidePulsePaths(environment: variables, home: home)
         precondition(paths.socketPath.hasPrefix(root.path), "the socket must live in the temp root")

@@ -52,12 +52,28 @@ enum WriteCommand: CLICommand {
             return ExitCode.ok
         }
         do {
-            try LedWriter.write(program, to: target)
+            env.stdout.line(try send(program, to: target, env))
         } catch {
             throw CommandFailure(message: ErrorText.describe(error), exitCode: ExitCode.failure)
         }
-        env.stdout.line("Wrote \(program.utf8.count) bytes to \(target.path)")
         return ExitCode.ok
+    }
+
+    /// Returns what was done, as the text to print.
+    static func send(_ program: String, to target: URL, _ env: CLIEnvironment) throws -> String {
+        let firmware = target.lastPathComponent.uppercased() == DeviceDiscovery.fileName
+            ? try LedTransport.firmware(for: target) : nil
+        let size = "\(program.utf8.count) bytes"
+        guard LedTransport.preferred(for: target, firmware: firmware) == .channel else {
+            try LedWriter.write(program, to: target)
+            if let warning = firmware.flatMap({ FirmwarePresentation.readOnlyWarning($0, wantsReadOnly: false) }) {
+                env.stderr.line("\(prefix): warning: \(warning)")
+            }
+            return "Wrote \(size) to \(target.path)"
+        }
+        let volume = target.deletingLastPathComponent()
+        _ = try env.channel.send(program, volume, nil) { true }
+        return "Sent \(size) to \(volume.path) through \(ReadChannel.fileName)"
     }
 
     static func programText(_ argument: String?, stdin: StandardInput) -> String? {

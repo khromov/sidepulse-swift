@@ -61,6 +61,9 @@ final class SettingsModelTests: XCTestCase {
             ]
           },
           "devices": [],
+          "pro_read_only": {
+            "enabled": true
+          },
           "sd_eject_guard": {
             "enabled": true
           },
@@ -187,6 +190,13 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertEqual(SidePulseSettings.fromJSON(off.toJSON()), off)
     }
 
+    func testReadOnlyProCanBeTurnedOff() throws {
+        XCTAssertTrue(try settings(fromJSON: #"{"pro_read_only": {"enabled": "no"}}"#).proReadOnly)
+        let off = try settings(fromJSON: #"{"pro_read_only": {"enabled": false}}"#)
+        XCTAssertFalse(off.proReadOnly)
+        XCTAssertEqual(SidePulseSettings.fromJSON(off.toJSON()), off)
+    }
+
     func testLedsOffOnAnySleepCanBeTurnedOn() throws {
         let on = try settings(fromJSON: #"{"sleep_leds": {"off_on_any_sleep": true}}"#)
         XCTAssertTrue(on.ledsOffOnAnySleep)
@@ -208,7 +218,7 @@ final class SettingsModelTests: XCTestCase {
         let loaded = try settings(fromJSON: #"{"future": {"a": 1}, "default_display": "manual", "leds_enabled": false}"#)
         XCTAssertEqual(loaded, SidePulseSettings())
         XCTAssertEqual(loaded.toJSON().objectValue?.keys,
-                       ["agent_animations", "agent_list", "dark_hours", "devices", "sd_eject_guard", "sleep_leds", "sleep_prevention"])
+                       ["agent_animations", "agent_list", "dark_hours", "devices", "pro_read_only", "sd_eject_guard", "sleep_leds", "sleep_prevention"])
     }
 
     func testJSONRoundTrip() {

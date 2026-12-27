@@ -132,6 +132,8 @@ public final class AgentLedController {
     public let dryRun: Bool
     public let errorRetry: TimeInterval
     private let clock: () -> TimeInterval
+    /// Replaces the check that `LEDS.LED` still holds the last program.
+    var isCurrent: ((String) -> Bool)?
 
     /// Set by every attempt, successful or not.
     public private(set) var lastState: DisplayState?
@@ -199,6 +201,6 @@ public final class AgentLedController {
     private func lastProgramIsCurrent() -> Bool {
         if dryRun { return true }
         guard let lastProgram else { return false }
-        return LedWriter.read(target) == lastProgram
+        return isCurrent?(lastProgram) ?? (LedWriter.read(target) == lastProgram)
     }
 }

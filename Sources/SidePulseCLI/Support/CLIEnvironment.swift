@@ -62,6 +62,7 @@ public struct CLIEnvironment {
     public var systemApplicationsDir: URL
     /// GETs a URL, failing once the body passes the byte limit.
     public var download: (URL, Int) throws -> Data
+    public var channel: LedChannel
 
     public init(variables: [String: String],
                 paths: SidePulsePaths? = nil,
@@ -76,7 +77,8 @@ public struct CLIEnvironment {
                 hooks: HookOperations = .standard,
                 launchAgent: LaunchAgentOperations? = nil,
                 systemApplicationsDir: URL = URL(fileURLWithPath: "/Applications", isDirectory: true),
-                download: @escaping (URL, Int) throws -> Data = CLIEnvironment.httpDownload) {
+                download: @escaping (URL, Int) throws -> Data = CLIEnvironment.httpDownload,
+                channel: LedChannel = .live) {
         let paths = paths ?? SidePulsePaths(environment: variables)
         self.variables = variables
         self.paths = paths
@@ -92,6 +94,7 @@ public struct CLIEnvironment {
         self.launchAgent = launchAgent ?? .launchd(paths: paths)
         self.systemApplicationsDir = systemApplicationsDir
         self.download = download
+        self.channel = channel
     }
 
     public static let httpDownload: (URL, Int) throws -> Data = { try HTTPDownload.fetch($0, limit: $1) }

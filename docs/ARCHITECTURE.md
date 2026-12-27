@@ -26,8 +26,12 @@ In scope:
   - keepalive reads of `STATUS.TXT`, past the macOS cache (8-LED/SD devices only);
   - each device's model and firmware version from `STATUS.TXT`;
   - hot-plug.
+- A read-only SidePulse Pro: LED programs, firmware and the saved storage mode go through reads of `setup.html`
+  (READ2ME v1, `ReadChannel`), so macOS never writes to the card. `sidepulse storage` and a setting, on by
+  default, make the Pro's own firmware offer its card read-only.
 - Firmware, in `sidepulse firmware version|upgrade` and the app: lists versions, and installs a verified
-  package from the Python repo's `firmware/` folder by copying its `FIRMWARE.BIN` to the volume. A Dot
+  package from the Python repo's `firmware/` folder by copying its `FIRMWARE.BIN` to the volume, or through
+  `setup.html` to a Pro mounted read-only. A Dot
   whose hardware revision cannot be verified never gets an image.
 - SidePulse Pro Eject Prevention, in the app only: a DiskArbitration eject-approval callback vetoes ejects of
   cards in the built-in SD reader and retries their mount every 5 s (`SDEjectGuard`, ported from Python's
@@ -38,11 +42,11 @@ In scope:
   - status icon;
   - recent sessions, with Acknowledge Done;
   - Devices menus and a one-row Keep Awake policy switch;
-  - a small SwiftUI Settings window (per-state animations, profiles, timeouts, Dark Hours, firmware upgrades, hooks, the sleep animation and LEDs off on any sleep, eject prevention, launch at login, logs folder, command-line tool, Stream Deck plugin, updates).
+  - a small SwiftUI Settings window (per-state animations, profiles, timeouts, Dark Hours, firmware upgrades, hooks, the sleep animation and LEDs off on any sleep, eject prevention, the read-only Pro, launch at login, logs folder, command-line tool, Stream Deck plugin, updates).
 - The `~/.local/bin/sidepulse` link, which the app keeps pointed at its own CLI, and a check that the user's shell finds it.
 - A Stream Deck plugin with one key action, bundled in the app and installed from Settings.
 - Updates of release builds with Sparkle 2, from a feed published with each GitHub release.
-- CLI: `write`, `status` (with `--watch`), `leds`, `run`, `install`, `uninstall`, `doctor`, `setup`, `app`, `settings`, `hook-log`, `version`, `help`.
+- CLI: `write`, `status` (with `--watch`), `leds`, `run`, `storage` (Pro only), `install`, `uninstall`, `doctor`, `setup`, `app`, `settings`, `hook-log`, `version`, `help`.
 
 Out of scope (dropped on purpose):
 - iPhone link/push
@@ -62,9 +66,8 @@ Out of scope (dropped on purpose):
 - a `sidepulse update` command (release apps update themselves with Sparkle)
 - Cursor, Grok, Junie, T3 Code and Herdr
 - the OSC 7501 program-status protocol and the background daemon built around it
-- `sidepulse storage` and the LED transports for read-only or hidden drives (READ2ME reads of
-  `setup.html` on the Pro, USB control requests on the Dot), not ported yet. The one USB request in use
-  only asks a Dot for its hardware revision (`DotUSB`)
+- hiding a Dot's drive (`sidepulse storage off`) and driving its LEDs with USB control requests, not ported yet.
+  The one USB request in use only asks a Dot for its hardware revision (`DotUSB`)
 
 ## Upstream sync
 
@@ -83,6 +86,10 @@ Deliberate differences in the last range:
 - Claude's browser tool does not turn to Ask after 10 seconds (`0d0d867`).
 - Codex transcripts are read in the hook, which logs only the outcome, instead of in the daemon.
 - Two open Codex prompts leave Ask together, not with the newest one.
+- A Pro is driven through `setup.html` whenever its firmware can (1.1), not only when `LEDS.LED` cannot be opened,
+  because a card that lost power during sleep fails every write (upstream issue 118). The app also saves the
+  read-only mode on the Pro by itself, and `sidepulse storage` changes every connected Pro and the app's setting
+  instead of taking `--device`.
 - Antigravity subagents report under their root conversation, a cancelled turn is Idle, and the current
   upper-case termination reasons are understood.
 
@@ -96,7 +103,7 @@ agent (claude/codex) ──hook──▶ sidepulse hook-log --provider P ; true
 SidePulse.app (menu bar)  = SidePulseRuntime + AppKit UI
    EventSocketServer ─▶ StatusEngine ─▶ latest.json (debounced)
                               │
-                              ├─▶ LedSyncService ─▶ /Volumes/<device>/LEDS.LED (+ STATUS.TXT reads)
+                              ├─▶ LedSyncService ─▶ /Volumes/<device>/LEDS.LED, or reads of a Pro's setup.html (+ STATUS.TXT reads)
                               ├─▶ KeepAwake (ProcessInfo activity)
                               └─▶ UI (icon, menu, settings)
 
@@ -182,6 +189,14 @@ serial state queue. Callers rely on these rules:
   while it takes firmware. It waits (bounded, 5 s) for a write under way, and
   `releaseHold` ends it after a delay, and then the device's firmware version is
   read again for up to a minute, because the volume can stay mounted.
+- `LedSyncService` picks the transport for each write: `LedTransport.channel` for a Pro on firmware 1.1 or newer
+  with an intact `setup.html`, else the file. A `STATUS.TXT` that exists but cannot be read is an error, not a
+  reason to write the file, and a failed channel never falls back to it. `ReadChannel.open` holds a `flock` on
+  `setup.html`, because two senders at once garble each other. A program counts as current while the device still
+  reports its transfer ID, which a restart clears, and `LEDS.LED` has not been touched from the Mac.
+- With `managesStorage` (the runtime, not one-shot commands), a sync first makes each Pro's saved storage mode
+  match `proReadOnly`, once per mount, firmware version and setting. It comes before the LED write because the
+  device remembers only its latest transfer.
 - `stop()` ends a playing preview and waits (bounded, 2 s) for queued LED
   writes, then closes `LedSyncService`'s current generation, and waits (1 s)
   for keepalive reads. LED work captures its generation when queued and
@@ -401,7 +416,7 @@ menu and Settings show no update controls.
 |---|---|---|
 | Support | `SidePulseCore/Support/{Paths,JSON,FileUtil}.swift` | order-preserving `JSONValue`, `TimeFormat`, atomic writes, backups, `DiagnosticsLog` |
 | Status | `SidePulseCore/Status/*` | models, `EventParser`, `ModeClassifier`, `DisplayNames`, `StatusEngine`, `SnapshotBuilder`, `LatestStore`, `LogScanner`, `CodexSessionIndex`, `CodexApprovalLog` |
-| LED | `SidePulseCore/LED/*` | `LedText`, `DeviceDiscovery`, `LedWriter`, `KeepaliveReader`, `AnimationLibrary`, `AnimationProfiles`, `LedProgram`, `AgentLedController`; `Firmware.swift`: `DeviceStatusFile` (uncached `STATUS.TXT` reads), `FirmwareInfo`, `FirmwareWriter`; `DotUSB` (hardware revision) |
+| LED | `SidePulseCore/LED/*` | `LedText`, `DeviceDiscovery`, `LedWriter`, `KeepaliveReader`, `AnimationLibrary`, `AnimationProfiles`, `LedProgram`, `AgentLedController`; `Firmware.swift`: `DeviceStatusFile` (uncached `STATUS.TXT` reads), `FirmwareInfo`, `FirmwareWriter`; `DotUSB` (hardware revision); `UncachedFile`, `ReadChannel` (READ2ME v1), `LedTransport` and `LedChannel` (injected as `CLIEnvironment.channel`) |
 | Settings | `SidePulseCore/Settings/*` | `SidePulseSettings` (tolerant JSON), `DarkHours`, `SettingsStore` (locked update) |
 | Hooks | `SidePulseCore/Hooks/*` | installers (Claude and Antigravity JSON, Codex TOML text, the OpenCode plugin generated from a JS template in `OpenCodePluginInstaller`), `HookInstaller.perform` (install/uninstall dispatch shared by the CLI and the app), `CodexTrust`, `HookDoctor`, `HookRuntime`, `AntigravityHook` (payload and reply), `CodexTranscript`, `OriginDetector`, `HookLogStore` |
 | IPC | `SidePulseCore/IPC/*` | `IPCMessage`, `EventSocketClient`, `EventSocketServer` (accept-order delivery) |

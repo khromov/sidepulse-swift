@@ -13,6 +13,8 @@ final class FirmwareUpdates {
     private var checkedDevices: [String: FirmwareInfo] = [:]
     private var results = FirmwareInstallResults()
     private var installing: String?
+    private var warnings = OldFirmwareWarnings()
+    private var warning = false
 
     /// Downloads block, and the checker remembers its last answer, so both stay on this queue.
     private let queue = DispatchQueue(label: "io.sidepulse.firmware-updates", qos: .utility)
@@ -46,6 +48,8 @@ final class FirmwareUpdates {
                 MainActor.assumeIsolated {
                     self.checking = false
                     self.publish(states)
+                    // Not from this block: an alert opened inside one holds up every update queued on main.
+                    RunLoop.main.perform { MainActor.assumeIsolated { self.warnAboutOldFirmware() } }
                 }
             }
         }
@@ -58,16 +62,35 @@ final class FirmwareUpdates {
         onChange?()
     }
 
-    func confirmAndInstall(deviceID: String) {
+    private func warnAboutOldFirmware() {
+        while !warning, installing == nil,
+              let (device, text) = warnings.next(devices: runtime.deviceInfos(), checked: checkedDevices, updates: states,
+                                                 wantsReadOnly: runtime.settings.proReadOnly) {
+            warning = true
+            defer { warning = false }
+            if case .available? = states[device.id] {
+                confirmAndInstall(deviceID: device.id, warning: text)
+            } else {
+                AppServices.showAlert(title: FirmwarePresentation.updateNeededTitle,
+                                      message: text + "\n\n" + FirmwarePresentation.updateUnavailable, style: .warning)
+            }
+        }
+    }
+
+    /// With `warning`, the same question also says why the upgrade is needed.
+    func confirmAndInstall(deviceID: String, warning: String? = nil) {
         guard installing == nil, case .available(let version)? = states[deviceID],
               let device = runtime.deviceInfos().first(where: { $0.id == deviceID && $0.connected }),
               let info = device.firmware, info == checkedDevices[deviceID] else { return }
         NSApp.activate()
         let alert = NSAlert()
-        alert.messageText = FirmwarePresentation.confirmTitle(device: FirmwareTarget(info).name, version: version)
-        alert.informativeText = FirmwarePresentation.confirmMessage
+        alert.messageText = warning == nil
+            ? FirmwarePresentation.confirmTitle(device: FirmwareTarget(info).name, version: version)
+            : FirmwarePresentation.updateNeededTitle
+        alert.informativeText = [warning, FirmwarePresentation.confirmMessage].compactMap { $0 }.joined(separator: "\n\n")
+        if warning != nil { alert.alertStyle = .warning }
         alert.addButton(withTitle: FirmwarePresentation.upgradeButton)
-        alert.addButton(withTitle: FirmwarePresentation.cancelButton)
+        alert.addButton(withTitle: warning == nil ? FirmwarePresentation.cancelButton : FirmwarePresentation.laterButton)
         // The menu still works behind the alert, so another confirmation may have been answered meanwhile.
         guard alert.runModal() == .alertFirstButtonReturn, installing == nil,
               states[deviceID] == .available(version: version) else { return }
