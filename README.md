@@ -581,8 +581,8 @@ variants.
 - <a id="read-only-pro"></a>**Read-only Pro.** The SD reader cuts the Pro's power
   while the Mac sleeps. macOS can then remember a different state of the card
   than the card itself, and every write fails with `Input/output error` until the
-  card is remounted. So SidePulse never writes to a Pro on firmware 1.1 or newer.
-  It sends LED programs through `setup.html`: the firmware watches which parts of
+  card is remounted. So SidePulse never writes LED programs to the card of a Pro on
+  firmware 1.1 or newer. It sends them through `setup.html`: the firmware watches which parts of
   that file are read, and takes the program from the pattern. The app also
   notices when the card has restarted and sends the program again. If the
   channel fails, the error shows on the device and is retried; SidePulse does not

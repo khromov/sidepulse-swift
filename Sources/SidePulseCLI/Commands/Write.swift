@@ -72,7 +72,7 @@ enum WriteCommand: CLICommand {
             return "Wrote \(size) to \(target.path)"
         }
         let volume = target.deletingLastPathComponent()
-        _ = try env.channel.send(program, volume) { true }
+        _ = try env.channel.send(program, volume, nil) { true }
         return "Sent \(size) to \(volume.path) through \(ReadChannel.fileName)"
     }
 

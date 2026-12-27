@@ -36,6 +36,12 @@ public final class ReadChannel {
 
     private struct Interference: Error {}
 
+    /// Another SidePulse process is sending.
+    struct Busy: LocalizedError {
+        var path: String
+        var errorDescription: String? { "Another SidePulse process is using \(path)" }
+    }
+
     private let path: String
     private let readSector: (Int) throws -> Data
     private let clock: () -> TimeInterval
@@ -58,13 +64,13 @@ public final class ReadChannel {
     }
 
     /// Locks `setup.html` because a second sender, such as `sidepulse write` next to the app, garbles both.
-    static func open<T>(volume root: URL, _ body: (ReadChannel) throws -> T) throws -> T {
+    static func open<T>(volume root: URL, lockTimeout: TimeInterval = 5, _ body: (ReadChannel) throws -> T) throws -> T {
         let url = file(onVolume: root)
         return try UncachedFile.reading(url) { file in
             guard file.size == sectorCount * sectorSize else {
                 throw LedError.writeFailed("\(url.path) is not the device's control file")
             }
-            guard try file.lock(timeout: 5) else { throw LedError.writeFailed("Another SidePulse process is using \(url.path)") }
+            guard try file.lock(timeout: lockTimeout) else { throw Busy(path: url.path) }
             return try body(ReadChannel(path: url.path) { sector in
                 try file.dropCache()
                 return try file.readBlock(at: sector * sectorSize)
@@ -78,7 +84,7 @@ public final class ReadChannel {
     func send(_ payload: Data, to destination: Destination) throws -> UInt32 {
         let initial = try status()
         guard initial.state != .validating else { throw LedError.writeFailed("The device is busy with another transfer") }
-        guard (1...initial.capacity).contains(payload.count) else {
+        guard payload.count > 0, payload.count <= initial.capacity else {
             throw LedError.writeFailed("The device cannot take \(payload.count) bytes")
         }
         try waitUntilUndisturbed()
@@ -185,6 +191,9 @@ public final class ReadChannel {
     }
 
     struct Status: Equatable {
+        /// The ID of the LED program the device last took this way.
+        var program: UInt32? { state == .done && destination == Destination.leds.rawValue ? transferID : nil }
+
         var state: State
         var error: UInt8
         var destination: UInt8

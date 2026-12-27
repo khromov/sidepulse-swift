@@ -58,7 +58,7 @@ public struct RuntimeOptions: Sendable {
     var deviceDiscovery: (@Sendable ([URL]?) -> [DeviceCandidate])? = nil
     var keepaliveRead: (@Sendable (URL) throws -> Void)? = nil
     var ledWriter: LedSyncService.FileWriter? = nil
-    var ledChannel: LedChannel = .live
+    var ledChannel: LedChannel = .runtime
     var now: (@Sendable () -> Date)? = nil
     var codexApprovalLog: CodexApprovalLog? = nil
     var codexApprovalInterval: TimeInterval = 1

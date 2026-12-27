@@ -164,6 +164,9 @@ public enum FirmwareWriter {
     /// once it has landed.
     public static func write(_ payload: Data, toVolume root: URL) throws {
         if isReadOnly(root), ReadChannel.isPresent(onVolume: root) {
+            // This takes minutes, and the card loses power when the Mac sleeps.
+            let activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "SidePulse firmware upgrade")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
             do {
                 _ = try ReadChannel.open(volume: root) { try $0.send(payload, to: .firmware) }
             } catch {

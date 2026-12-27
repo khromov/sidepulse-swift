@@ -11,6 +11,29 @@ public enum FirmwareUpdateState: Sendable, Equatable {
     case failed(message: String)
 }
 
+/// Points out each Pro with firmware that is too old once, after its update check has an answer.
+public struct OldFirmwareWarnings {
+    private var shown: Set<String> = []
+
+    public init() {}
+
+    /// `checked` holds the firmware that `updates` is about; the device returned counts as warned about.
+    public mutating func next(devices: [DeviceInfo], checked: [String: FirmwareInfo], updates: [String: FirmwareUpdateState],
+                              wantsReadOnly: Bool) -> (device: DeviceInfo, text: String)? {
+        for device in devices where device.connected && !shown.contains(device.id) {
+            guard let info = device.firmware, checked[device.id] == info,
+                  let text = FirmwarePresentation.readOnlyWarning(info, wantsReadOnly: wantsReadOnly) else { continue }
+            switch updates[device.id] {
+            case .available, .upToDate, .failed: break
+            case .checking, .installing, .transferred, nil: continue
+            }
+            shown.insert(device.id)
+            return (device, text)
+        }
+        return nil
+    }
+}
+
 public enum FirmwarePresentation {
     public static let readOnlyCard = "Keep SidePulse Pro Read-Only"
     public static let readOnlyCardHelp = "macOS cannot write to the card, so sleep cannot leave it in a broken state. "

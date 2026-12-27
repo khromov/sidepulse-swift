@@ -13,8 +13,7 @@ final class FirmwareUpdates {
     private var checkedDevices: [String: FirmwareInfo] = [:]
     private var results = FirmwareInstallResults()
     private var installing: String?
-    /// Devices whose old firmware was already pointed out since the app started.
-    private var warned: Set<String> = []
+    private var warnings = OldFirmwareWarnings()
     private var warning = false
 
     /// Downloads block, and the checker remembers its last answer, so both stay on this queue.
@@ -49,7 +48,8 @@ final class FirmwareUpdates {
                 MainActor.assumeIsolated {
                     self.checking = false
                     self.publish(states)
-                    self.warnAboutOldFirmware()
+                    // Not from this block: an alert opened inside one holds up every update queued on main.
+                    RunLoop.main.perform { MainActor.assumeIsolated { self.warnAboutOldFirmware() } }
                 }
             }
         }
@@ -62,14 +62,10 @@ final class FirmwareUpdates {
         onChange?()
     }
 
-    /// Waits for GitHub's first answer, so that the warning can offer the upgrade right away.
     private func warnAboutOldFirmware() {
-        guard !warning, installing == nil else { return }
-        let wantsReadOnly = runtime.settings.proReadOnly
-        for device in runtime.deviceInfos() where device.connected && !warned.contains(device.id) {
-            guard let info = device.firmware,
-                  let text = FirmwarePresentation.readOnlyWarning(info, wantsReadOnly: wantsReadOnly) else { continue }
-            warned.insert(device.id)
+        while !warning, installing == nil,
+              let (device, text) = warnings.next(devices: runtime.deviceInfos(), checked: checkedDevices, updates: states,
+                                                 wantsReadOnly: runtime.settings.proReadOnly) {
             warning = true
             defer { warning = false }
             if case .available? = states[device.id] {

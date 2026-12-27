@@ -9,7 +9,7 @@ final class CLIStorageTests: XCTestCase {
         var sent: [String] = []
 
         var channel: LedChannel {
-            LedChannel(send: { program, _, _ in self.sent.append(program); return 1 }, showing: { _ in nil }, storage: { _, change in
+            LedChannel(send: { program, _, _, _ in self.sent.append(program); return 1 }, showing: { _ in nil }, storage: { _, change in
                 if let change { self.status?.saved = change }
                 return self.status
             })
@@ -73,7 +73,8 @@ final class CLIStorageTests: XCTestCase {
         for (version, status) in [("1.0.5", card.status), ("1.1.17", nil)] {
             let volume = addPro(version)
             card.status = status
-            XCTAssertEqual(harness.run(["storage", "readonly"]), 1)
+            XCTAssertEqual(harness.run(["storage", "on"]), 1)
+            XCTAssertTrue(savedReadOnly, "a failed change leaves the app's setting alone")
             XCTAssertTrue(harness.stderr.text.contains("firmware \(version) cannot make the card read-only. "
                 + "Run `sidepulse firmware upgrade --device \(volume.path)`."), harness.stderr.text)
         }

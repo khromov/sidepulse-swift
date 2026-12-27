@@ -1,7 +1,7 @@
 import Foundation
 import SidePulseCore
 
-/// Changes the app's setting along with the devices, or a running app would switch them back.
+/// Changes the app's setting along with the devices, or the app would switch them back at its next start.
 enum StorageCommand: CLICommand {
     static let actions = ["status", StorageMode.readonly.rawValue, StorageMode.on.rawValue]
 
@@ -23,12 +23,6 @@ enum StorageCommand: CLICommand {
         let mode = StorageMode(rawValue: action)
         let devices = try FirmwareCommand.findDevices(nil, env).filter { $0.info.model == .pro }
         guard !devices.isEmpty else { throw CommandFailure(message: "No mounted SidePulse Pro found.") }
-        if let mode {
-            try SettingsStore(url: env.paths.settingsFile).update { $0.proReadOnly = mode == .readonly }
-            if env.app.isRunning(), !AppConnection.isOK(env.app.request("reload-settings", JSONObject(), 3)) {
-                env.stderr.line("sidepulse storage: warning: the SidePulse app has not taken over the new setting yet.")
-            }
-        }
 
         var rows: [JSONValue] = []
         var failed = false
@@ -47,6 +41,12 @@ enum StorageCommand: CLICommand {
             } catch {
                 env.stderr.line("sidepulse storage: \(device.root.path): \(ErrorText.describe(error))")
                 failed = true
+            }
+        }
+        if let mode, !rows.isEmpty {
+            try SettingsStore(url: env.paths.settingsFile).update { $0.proReadOnly = mode == .readonly }
+            if env.app.isRunning(), !AppConnection.isOK(env.app.request("reload-settings", JSONObject(), 3)) {
+                env.stderr.line("sidepulse storage: warning: the SidePulse app has not taken over the new setting yet.")
             }
         }
         if arguments.has("json") { env.stdout.line(JSONValue.array(rows).serialized(pretty: true)) }

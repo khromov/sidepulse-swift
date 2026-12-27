@@ -112,11 +112,14 @@ public final class LedSyncService: @unchecked Sendable {
         var size: off_t
         var seconds: Int
         var nanoseconds: Int
+        /// FAT keeps times to 2 seconds only, so a quick write of the same size shows just here.
+        var program: String?
 
         init?(_ url: URL) {
             var info = stat()
             guard lstat(url.path, &info) == 0 else { return nil }
             size = info.st_size; seconds = info.st_mtimespec.tv_sec; nanoseconds = info.st_mtimespec.tv_nsec
+            program = LedWriter.read(url)
         }
     }
 
@@ -738,9 +741,14 @@ public final class LedSyncService: @unchecked Sendable {
                 guard try writeFile(program, device.target, expected, check) else { return false }
                 lastWritten[device.id] = LastProgram(program: program)
             case .channel:
-                if let expected, !isShowing(expected, on: device) { return false }
                 let file = FileStamp(device.target)
-                guard let id = try channel.send(program, device.root, check) else { return false }
+                var replacing: UInt32?
+                if let expected {
+                    guard let last = lastWritten[device.id], last.program == expected, let receipt = last.receipt,
+                          receipt.file == file else { return false }
+                    replacing = receipt.transferID
+                }
+                guard let id = try channel.send(program, device.root, replacing, check) else { return false }
                 lastWritten[device.id] = LastProgram(program: program, receipt: Receipt(transferID: id, file: file))
             }
             return true
@@ -765,16 +773,32 @@ public final class LedSyncService: @unchecked Sendable {
     /// Also notices that the card lost power, for example while the Mac slept, because it forgets its last transfer.
     private func isShowing(_ program: String, on device: DeviceCandidate) -> Bool {
         guard let last = lastWritten[device.id], let receipt = last.receipt else { return LedWriter.read(device.target) == program }
-        return last.program == program && FileStamp(device.target) == receipt.file
-            && (try? channel.showing(device.root)) == receipt.transferID
+        guard last.program == program, FileStamp(device.target) == receipt.file else { return false }
+        do {
+            return try channel.showing(device.root) == receipt.transferID
+        } catch is ReadChannel.Busy {
+            // Sending again would only wait for the same lock.
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func applyStorageMode(_ wanted: StorageMode, to device: DeviceCandidate, generation: Int) {
-        guard !dryRun, isCurrent(generation), !isHeld(device.id), let firmware = knownFirmware(device),
+        guard !dryRun, let firmware = knownFirmware(device),
               LedTransport.preferred(for: device.target, firmware: firmware) == .channel else { return }
         let now = clock()
         if let last = storageChecks[device.id], last.wanted == wanted, last.firmware == firmware.version,
            last.settled || now - last.at < Self.storageRetryInterval { return }
+        let group = writeGroup(for: device.id)
+        group.enter()
+        shared.withLock { $0.writesStarted[device.id] = now }
+        defer {
+            shared.withLock { $0.writesStarted[device.id] = nil }
+            group.leave()
+        }
+        // Checked after entering, so that `hold` either is seen here or waits for this.
+        guard isCurrent(generation), !isHeld(device.id) else { return }
         storageChecks[device.id] = StorageCheck(wanted: wanted, firmware: firmware.version, at: now, settled: false)
         do {
             var status = try channel.storage(device.root, nil)

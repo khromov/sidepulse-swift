@@ -100,27 +100,38 @@ final class RuntimeLedSyncServiceTests: XCTestCase {
         private var last: UInt32?
         private var modes: [StorageMode] = []
         private var status: StorageStatus? = StorageStatus(saved: .on, active: .on)
-        private var error: LedError?
+        private var error: Error?
+        private var hook: (() -> Void)?
+        private var storageHook: (() -> Void)?
 
         private func locked<T>(_ body: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try body() }
         var sent: [String] { locked { programs } }
         var modesSet: [StorageMode] { locked { modes } }
         /// Losing power forgets the last transfer.
         func restart() { locked { last = nil } }
-        func fail(_ error: LedError?) { locked { self.error = error } }
+        func fail(_ error: Error?) { locked { self.error = error } }
+        func beforeSend(_ body: @escaping () -> Void) { locked { hook = body } }
+        func beforeStorage(_ body: @escaping () -> Void) { locked { storageHook = body } }
         func dropStorageSupport() { locked { status = nil } }
 
         var channel: LedChannel {
-            LedChannel(send: { program, _, shouldSend in
-                guard shouldSend() else { return nil }
+            LedChannel(send: { program, _, replacing, shouldSend in
+                self.locked { defer { self.hook = nil }; return self.hook }?()
+                guard shouldSend(), replacing == nil || self.locked({ self.last }) == replacing else { return nil }
                 return try self.locked {
                     if let error = self.error { throw error }
                     self.programs.append(program)
                     self.last = UInt32(self.programs.count + self.modes.count)
                     return self.last
                 }
-            }, showing: { _ in self.locked { self.last } }, storage: { _, change in
-                self.locked {
+            }, showing: { _ in
+                try self.locked {
+                    if let error = self.error { throw error }
+                    return self.last
+                }
+            }, storage: { _, change in
+                self.locked { defer { self.storageHook = nil }; return self.storageHook }?()
+                return self.locked {
                     guard self.status != nil, let change else { return self.status }
                     self.modes.append(change)
                     self.last = nil
@@ -173,16 +184,94 @@ final class RuntimeLedSyncServiceTests: XCTestCase {
         let service = makeService(channel: pro.channel)
         service.pollDevices()
         service.syncNow(mode: .working)
-        _ = try pro.channel.send("#FF00FF", world.mounts) { true }
+        _ = try pro.channel.send("#FF00FF", world.mounts, nil) { true }
         box.update { $0.setDisplay(.manual, forDevice: id) }
         XCTAssertFalse(try clear(service, id))
         XCTAssertEqual(pro.sent.last, "#FF00FF")
+
+        let file = world.target("SidePulse").path, time = [FileAttributeKey.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)]
+        try FileManager.default.setAttributes(time, ofItemAtPath: file)
+        box.update { $0.setDisplay(.agent, forDevice: id) }
+        service.syncNow(mode: .working)
+        world.overwrite("SidePulse", with: "mine")
+        try FileManager.default.setAttributes(time, ofItemAtPath: file)
+        box.update { $0.setDisplay(.manual, forDevice: id) }
+        XCTAssertFalse(try clear(service, id), "same size and time as the \"boot\" it replaced")
+    }
+
+    /// Regression: the check and the `off` were two transfers, so a program sent in between was lost.
+    func testManualClearLeavesAProgramSentMeanwhile() throws {
+        try addPro()
+        let pro = FakePro(), id = world.deviceID("SidePulse")
+        let service = makeService(channel: pro.channel)
+        service.pollDevices()
+        service.syncNow(mode: .working)
+        box.update { $0.setDisplay(.manual, forDevice: id) }
+        pro.beforeSend { _ = try? pro.channel.send("#FF00FF", URL(fileURLWithPath: "/"), nil) { true } }
+        XCTAssertFalse(try clear(service, id))
+        XCTAssertEqual(pro.sent.last, "#FF00FF")
+
+        box.update { $0.setDisplay(.agent, forDevice: id) }
+        service.syncNow(mode: .working)
+        box.update { $0.setDisplay(.manual, forDevice: id) }
+        pro.fail(LedError.writeFailed("no answer"))
+        XCTAssertThrowsError(try clear(service, id), "a failure is not mistaken for someone else's program")
+    }
+
+    func testABusyChannelIsNotTakenForARestart() throws {
+        try addPro()
+        let pro = FakePro(), id = world.deviceID("SidePulse")
+        let service = makeService(channel: pro.channel)
+        service.pollDevices()
+        service.syncNow(mode: .working)
+        pro.fail(ReadChannel.Busy(path: "setup.html"))
+        XCTAssertNil(service.syncNow(mode: .working)[id]?.error)
+        XCTAssertNotNil(service.syncNow(mode: .completed)[id]?.error)
+        pro.fail(nil)
+        XCTAssertEqual(pro.sent.count, 1)
+    }
+
+    /// Regression: a firmware transfer by the CLI held up every other device, and the LEDs were still on when the Mac slept.
+    func testALockedProDoesNotHoldUpOtherDevices() throws {
+        try addPro()
+        world.addDevice("PulseDot")
+        let service = makeService(channel: .runtime)
+        service.pollDevices()
+        try UncachedFile.reading(ReadChannel.file(onVolume: world.mounts.appendingPathComponent("SidePulse"))) { file in
+            XCTAssertTrue(try file.lock(timeout: 0))
+            let start = Date()
+            service.syncNow(mode: .working)
+            XCTAssertEqual(world.program("PulseDot"), RuntimePrograms.expected(.working, ledCount: 2))
+            XCTAssertTrue(service.turnOffForSleep(timeout: 2))
+            XCTAssertLessThan(Date().timeIntervalSince(start), 2.5)
+        }
+    }
+
+    func testAHoldCoversTheStorageModeToo() throws {
+        try addPro()
+        let pro = FakePro(), id = world.deviceID("SidePulse")
+        let service = makeService(channel: pro.channel, managesStorage: true, stallNotice: 0.05)
+        service.pollDevices()
+        XCTAssertTrue(runtimeWait { self.deviceInfos(service).first?.firmware != nil })
+        service.waitUntilIdle()
+        let started = DispatchSemaphore(value: 0), go = DispatchSemaphore(value: 0)
+        pro.beforeStorage { started.signal(); go.wait() }
+        service.requestSync(mode: .working)
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        runtimeSpin(0.1)
+        XCTAssertEqual(deviceInfos(service).first?.lastError, LedSyncService.waitingForPermissionMessage)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { go.signal() }
+        XCTAssertTrue(service.hold(deviceID: id))
+        XCTAssertEqual(pro.modesSet, [.readonly], "the hold waited for it")
+        box.update { $0.proReadOnly = false }
+        service.syncNow(mode: .completed)
+        XCTAssertEqual(pro.modesSet, [.readonly])
     }
 
     func testAChannelFailureNeverFallsBackToTheCard() throws {
         try addPro()
         let pro = FakePro(), id = world.deviceID("SidePulse")
-        pro.fail(.writeFailed("no answer"))
+        pro.fail(LedError.writeFailed("no answer"))
         let service = makeService(channel: pro.channel)
         service.pollDevices()
         XCTAssertEqual(service.syncNow(mode: .working)[id]?.error, "no answer")
@@ -197,6 +286,12 @@ final class RuntimeLedSyncServiceTests: XCTestCase {
         let service = makeService(channel: FakePro().channel, readFirmware: { _ in throw LedError.writeFailed("I/O error") })
         service.pollDevices()
         XCTAssertEqual(service.syncNow(mode: .working)[world.deviceID("SidePulse")]?.error, "I/O error")
+        XCTAssertEqual(world.program("SidePulse"), "boot")
+
+        try Data().write(to: world.mounts.appendingPathComponent("SidePulse/STATUS.TXT"))
+        let garbled = makeService(channel: FakePro().channel)
+        garbled.pollDevices()
+        XCTAssertNotNil(garbled.syncNow(mode: .working)[world.deviceID("SidePulse")]?.error)
         XCTAssertEqual(world.program("SidePulse"), "boot")
     }
 

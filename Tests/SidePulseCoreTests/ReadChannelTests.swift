@@ -166,7 +166,7 @@ final class ReadChannelTests: XCTestCase {
     }
 
     func testUnconfirmedTransfersFail() {
-        for spoil in [{ $0.rejects = true }, { $0.corruptPayloadCRC = true }, { $0.capacity = 2 }, { $0.state = 2 }] as [(FakeCard) -> Void] {
+        for spoil in [{ $0.rejects = true }, { $0.corruptPayloadCRC = true }, { $0.capacity = 2 }, { $0.capacity = 0 }, { $0.state = 2 }] as [(FakeCard) -> Void] {
             let card = FakeCard()
             spoil(card)
             XCTAssertThrowsError(try card.channel.send(Data("off".utf8), to: .leds))
@@ -234,6 +234,28 @@ final class ReadChannelTests: XCTestCase {
             XCTAssertEqual(info.supportsReadOnlyCard, readOnly, version)
             XCTAssertFalse(FirmwareInfo(model: .dot, version: version, serial: "SPD-1").supportsReadChannel)
         }
+    }
+
+    /// Regression: a second old Pro was never pointed out once the first one's upgrade had started.
+    func testEachOldProIsPointedOutOnceItsUpdateCheckHasAnAnswer() {
+        func pro(_ name: String, _ version: String) -> DeviceInfo {
+            let root = URL(fileURLWithPath: "/x/\(name)")
+            return DeviceInfo(id: name, name: name, root: root, target: root, connected: true, display: .agent, brightness: 255,
+                              ledCount: 8, firmware: FirmwareInfo(model: .pro, version: version, serial: name))
+        }
+        let devices = [pro("a", "1.0.5"), pro("b", "1.1.17"), pro("c", "1.1.18")]
+        var checked = ["a": devices[0].firmware!]
+        var updates: [String: FirmwareUpdateState] = ["a": .available(version: "1.1.18")]
+        var warnings = OldFirmwareWarnings()
+        func next() -> String? { warnings.next(devices: devices, checked: checked, updates: updates, wantsReadOnly: true)?.device.id }
+        XCTAssertEqual(next(), "a")
+        XCTAssertNil(next(), "b has not been checked yet")
+        checked["b"] = devices[1].firmware
+        updates["b"] = .installing(version: "1.1.18")
+        XCTAssertNil(next())
+        updates["b"] = .failed(message: "offline")
+        XCTAssertEqual(next(), "b")
+        XCTAssertNil(next())
     }
 
     func testWarningsSayWhatToUpdate() {
