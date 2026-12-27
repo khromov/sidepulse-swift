@@ -6,6 +6,10 @@ macOS-native CLI and app with support for status notifications for Claude Code, 
 - **SidePulse Pro**: an 8-LED device for the MacBook Pro SD card slot.
 - **SidePulse Dot**: a 2-LED USB-C device.
 
+<p>
+  <a href="https://github.com/khromov/sidepulse-swift/releases/latest"><img src="share/0.4.0.webp" alt="What's new in 0.4.0, beside a SidePulse Pro in a MacBook Pro's SD card slot: its LEDs pulse amber when an agent needs you, sweep cyan while one works and turn green when it is done" width="800"></a>
+</p>
+
 **[Download the latest version from the releases page](https://github.com/khromov/sidepulse-swift/releases/latest)**
 
 <p>
@@ -1183,7 +1187,7 @@ release signed with the same Developer ID certificate can switch to a new key
 `share/index.html` draws an animated card for each release, in two layouts. To
 preview them, run `python3 -m http.server` in the repository root and open
 `http://localhost:8000/share/`. A new release is a new entry at the top of its
-`RELEASES` array.
+`RELEASES` array. Once it is rendered, update the image at the top of this README.
 
 ```sh
 node scripts/release-image.mjs                   # newest release → share/VERSION.webp, .gif and .mp4
