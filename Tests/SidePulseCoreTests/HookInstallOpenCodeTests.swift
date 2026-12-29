@@ -141,12 +141,12 @@ final class HookInstallOpenCodeTests: XCTestCase {
         try FileManager.default.createDirectory(at: binary, withIntermediateDirectories: true)
         XCTAssertFalse(HookProvider.opencode.isDetected(box.paths), "a directory is not a binary")
         try FileManager.default.removeItem(at: binary)
-        try makeOpenCode(at: binary, version: "2.0.18")
+        try box.makeAgentBinary(at: binary, version: "2.0.18")
         XCTAssertTrue(HookProvider.opencode.isDetected(box.paths))
         try FileManager.default.removeItem(at: binary)
 
         let onPath = box.root.appendingPathComponent("bin/opencode")
-        try makeOpenCode(at: onPath, version: "2.0.18")
+        try box.makeAgentBinary(at: onPath, version: "2.0.18")
         var environment = box.paths.environment
         environment["PATH"] = "relative:" + onPath.deletingLastPathComponent().path
         XCTAssertEqual(OpenCodePluginInstaller.findOpenCodeBinary(paths: SidePulsePaths(environment: environment, home: box.home)),
@@ -204,7 +204,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
     func testOpenCode1IsReportedByInstallAndDoctor() throws {
         let box = try HookInstallSandbox()
         let binary = box.home.appendingPathComponent(".opencode/bin/opencode")
-        try makeOpenCode(at: binary, version: "opencode v1.4.2")
+        try box.makeAgentBinary(at: binary, version: "opencode v1.4.2")
         let result = try OpenCodePluginInstaller.install(paths: box.paths, cliPath: try box.makeBundledCLI(), dryRun: false)
         let problem = "OpenCode 1.4.2 cannot load the SidePulse plugin; update to OpenCode 2 or later"
         XCTAssertEqual(result.notes, [problem])
@@ -213,7 +213,7 @@ final class HookInstallOpenCodeTests: XCTestCase {
         XCTAssertEqual(checked.error, problem)
         XCTAssertFalse(checked.fullyInstalled)
 
-        try makeOpenCode(at: binary, version: "2.0.18")
+        try box.makeAgentBinary(at: binary, version: "2.0.18")
         XCTAssertNil(OpenCodePluginInstaller.versionProblem(paths: box.paths))
         XCTAssertTrue(HookDoctor.inspect(paths: box.paths, provider: .opencode, checkVersions: true).fullyInstalled)
     }
@@ -330,55 +330,15 @@ final class HookInstallOpenCodeTests: XCTestCase {
     /// Returns the records the fake CLI received, in order, without the origin fields, and the plugin's state.
     private func runPlugin(_ box: HookInstallSandbox, events: [String], copies: [String] = ["a", "b"],
                            failAfter: Int? = nil, extraCLI: String = "", exitAtOnce: Bool = false) throws -> (records: [String], state: JSONValue) {
-        guard let runtime = Self.javaScriptRuntime() else { throw XCTSkip("neither bun nor node is installed") }
-        let received = box.root.appendingPathComponent("received.txt")
-        let cli = box.root.appendingPathComponent("fake cli")
-        try box.write("#!/bin/sh\n{ printf '%s\\t' \"$*\"; cat; printf '\\n'; } >> '\(received.path)'\n" + extraCLI, to: cli)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
-        let source = OpenCodePluginInstaller.source(cliPath: cli.path)
-        for copy in copies { try box.write(source, to: box.root.appendingPathComponent("\(copy)/sidepulse.js")) }
         let config = #"{"copies":\#(JSONValue.array(copies.map(JSONValue.string)).serialized()),"#
             + #""failAfter":\#(failAfter.map(String.init) ?? "null"),"exitAtOnce":\#(exitAtOnce),"events":["# + events.joined(separator: ",\n") + "]}"
-        try box.write(config, to: box.root.appendingPathComponent("driver.json"))
-        try box.write(Self.driver, to: box.root.appendingPathComponent("driver.mjs"))
-        try box.write(#"{"type":"module"}"#, to: box.root.appendingPathComponent("package.json"))
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: runtime)
-        process.arguments = ["driver.mjs"]
-        process.currentDirectoryURL = box.root
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let deadline = Date().addingTimeInterval(30)
-        while process.isRunning && Date() < deadline { usleep(20_000) }
-        if process.isRunning { process.terminate() }
-        XCTAssertEqual(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "",
-                       "the plugin never writes to stdout or stderr")
-
-        let lines = try box.read(received).split(separator: "\n").map(String.init)
-        XCTAssertTrue(lines.allSatisfy { $0.hasPrefix("hook-log --provider opencode\t") })
+        let lines = try box.runPlugin(OpenCodePluginInstaller.self, driver: Self.driver, config: config, copies: copies, extraCLI: extraCLI)
         let origin = #","agent_origin":"OpenCode","agent_origin_kind":"opencode","agent_origin_source":"plugin","#
             + #""agent_origin_confidence":"explicit"}"#
         XCTAssertTrue(lines.allSatisfy { $0.hasSuffix(origin) }, lines.joined(separator: "\n"))
-        let records = lines.map { String($0.drop { $0 != "\t" }.dropFirst().dropLast(origin.count)) + "}" }
+        let records = lines.map { String($0.dropLast(origin.count)) + "}" }
         let state = try JSONValue.parse(try box.read(box.root.appendingPathComponent("state.json")))
         return (records, state)
-    }
-
-    private func makeOpenCode(at url: URL, version: String) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("#!/bin/sh\necho '\(version)'\n".utf8).write(to: url)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-    }
-
-    static func javaScriptRuntime() -> String? {
-        let dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        for name in ["bun", "node"] {
-            if let found = dirs.map({ "\($0)/\(name)" }).first(where: FileManager.default.isExecutableFile) { return found }
-        }
-        return nil
     }
 
     /// Every subscription replays all events, as OpenCode may; with `failAfter` a copy's first stream throws

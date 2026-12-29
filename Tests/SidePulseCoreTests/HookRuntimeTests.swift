@@ -770,6 +770,7 @@ final class HookRuntimeOriginTests: XCTestCase {
         XCTAssertEqual(detect(.claude), "Claude", "no terminal, such as a launchd job")
         XCTAssertEqual(detect(.codex, ["TERM": " "]), "Codex")
         XCTAssertEqual(detect(.opencode, ["TERM_PROGRAM": "ghostty"]), "OpenCode")
+        XCTAssertEqual(detect(.pi, ["TERM_PROGRAM": "vscode"]), "Pi")
     }
 
     func testAllLabels() {

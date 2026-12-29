@@ -292,10 +292,10 @@ public final class StatusEngine {
         let agentPrefix = "\(status.provider):agent:"
         if PyText.startsWith(status.agentID, agentPrefix) {
             let agentID = String(decoding: status.agentID.utf8.dropFirst(agentPrefix.utf8.count), as: UTF8.self)
-            return "agent " + DisplayNames.shortID(agentID)
+            return "agent " + DisplayNames.shortID(agentID, provider: status.provider)
         }
         guard let sessionID = status.sessionID, !sessionID.isEmpty else { return nil }
-        return DisplayNames.shortID(sessionID)
+        return DisplayNames.shortID(sessionID, provider: status.provider)
     }
 
     /// Nil without a cwd, because then the project prefix can't be told apart from
@@ -323,11 +323,11 @@ public final class StatusEngine {
         let label = DisplayNames.fallbackProviderLabel(event.provider)
         let displayName: String
         if let agentID = event.agentID, !agentID.isEmpty {
-            let short = DisplayNames.shortID(agentID)
+            let short = DisplayNames.shortID(agentID, provider: event.provider)
             displayName = self.displayName(for: event, metadata: metadata, short: "agent \(short)",
                                            fallback: "\(label) agent \(short)")
         } else if let sessionID = event.sessionID, !sessionID.isEmpty {
-            let short = DisplayNames.shortID(sessionID)
+            let short = DisplayNames.shortID(sessionID, provider: event.provider)
             displayName = self.displayName(for: event, metadata: metadata, short: short,
                                            fallback: "\(label) session \(short)")
         } else {
@@ -417,8 +417,8 @@ public final class StatusEngine {
         return row
     }
 
-    /// Claude sends no SubagentStop for a subagent killed with its session, nor OpenCode
-    /// for one that failed or asked (they run synchronously, so the parent's turn end closes them), nor
+    /// Claude sends no SubagentStop for a subagent killed with its session, nor OpenCode or Pi
+    /// for one that failed, asked or was killed (they run synchronously, so the parent's turn end closes them), nor
     /// Antigravity for one that was canceled (its parent's Stop says whether anything still runs).
     /// A Claude Stop closes only ids its `background_task_ids` dropped since the last one,
     /// because the list also holds workflow and shell task ids.
@@ -426,7 +426,7 @@ public final class StatusEngine {
         guard event.agentID?.isEmpty ?? true, let sessionID = event.sessionID, !sessionID.isEmpty else { return }
         let prefix = "\(event.provider):agent:"
         let finished: (String) -> Bool
-        let endsEverything = event.provider == "opencode"
+        let endsEverything = event.provider == "opencode" || event.provider == "pi"
             || event.provider == "antigravity" && event.raw["fully_idle"] != .bool(false)
         if endsEverything, ["Stop", "StopFailure", "Interrupt"].contains(event.eventName) {
             finished = { _ in true }

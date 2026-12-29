@@ -292,6 +292,7 @@ final class StatusPersistenceTests: XCTestCase {
             SourceInfo(provider: "claude", path: paths.logFile(for: "claude").path),
             SourceInfo(provider: "opencode", path: paths.logFile(for: "opencode").path),
             SourceInfo(provider: "antigravity", path: paths.logFile(for: "antigravity").path),
+            SourceInfo(provider: "pi", path: paths.logFile(for: "pi").path),
         ])
         try FileManager.default.createDirectory(at: paths.logsDir, withIntermediateDirectories: true)
         try Data().write(to: paths.logsDir.appendingPathComponent("claude.jsonl.1"))
@@ -301,6 +302,7 @@ final class StatusPersistenceTests: XCTestCase {
             paths.logFile(for: "claude").path,
             paths.logFile(for: "opencode").path,
             paths.logFile(for: "antigravity").path,
+            paths.logFile(for: "pi").path,
         ])
     }
 

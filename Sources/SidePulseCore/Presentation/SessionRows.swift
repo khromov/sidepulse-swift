@@ -102,7 +102,7 @@ public enum SessionRows {
             var title = parts[index].title
             var shownTitle = shown[index].title
             if counts[keys[index], default: 0] > 1, let sessionID = status.sessionID, !sessionID.isEmpty {
-                let suffix = " (\(shortID(sessionID)))"
+                let suffix = " (\(DisplayNames.shortID(sessionID, provider: status.provider)))"
                 title += suffix
                 shownTitle += suffix
             }

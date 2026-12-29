@@ -5,6 +5,7 @@ public enum HookProvider: String, CaseIterable, Sendable {
     case codex
     case opencode
     case antigravity
+    case pi
 
     public var label: String {
         switch self {
@@ -12,10 +13,11 @@ public enum HookProvider: String, CaseIterable, Sendable {
         case .codex: return "Codex"
         case .opencode: return "OpenCode"
         case .antigravity: return "Antigravity"
+        case .pi: return "Pi"
         }
     }
 
-    /// For OpenCode, the records the SidePulse plugin emits, since OpenCode has no hook config.
+    /// For OpenCode and Pi, the records their SidePulse plugin emits, since neither has a hook config.
     public var events: [String] {
         switch self {
         case .claude:
@@ -30,6 +32,10 @@ public enum HookProvider: String, CaseIterable, Sendable {
                     "SubagentStop", "Stop", "StopFailure", "Interrupt", "SessionRenamed", "SessionEnd"]
         case .antigravity:
             return ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"]
+        case .pi:
+            return ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                    "PermissionRequest", "PermissionResolved", "PreCompact", "PostCompact", "SubagentStart",
+                    "SubagentStop", "Stop", "StopFailure", "Interrupt", "SessionRenamed"]
         }
     }
 
@@ -39,6 +45,7 @@ public enum HookProvider: String, CaseIterable, Sendable {
         case .codex: return paths.codexConfigFile
         case .opencode: return paths.openCodePluginFile
         case .antigravity: return paths.antigravityHooksFile
+        case .pi: return paths.piExtensionFile
         }
     }
 
@@ -48,6 +55,7 @@ public enum HookProvider: String, CaseIterable, Sendable {
         case .codex: return paths.codexDir
         case .opencode: return paths.openCodeConfigDir
         case .antigravity: return paths.antigravityConfigDir
+        case .pi: return paths.piAgentDir
         }
     }
 
@@ -145,6 +153,7 @@ public enum HookInstaller {
         case (.uninstall, .codex): return try CodexHookInstaller.uninstall(paths: paths, dryRun: dryRun)
         case (.uninstall, .opencode): return try OpenCodePluginInstaller.uninstall(paths: paths, dryRun: dryRun)
         case (.uninstall, .antigravity): return try AntigravityHookInstaller.uninstall(paths: paths, dryRun: dryRun)
+        case (.uninstall, .pi): return try PiExtensionInstaller.uninstall(paths: paths, dryRun: dryRun)
         case (.install, _):
             guard let cliPath else { throw HookCLINotFound() }
             switch provider {
@@ -152,6 +161,7 @@ public enum HookInstaller {
             case .codex: return try CodexHookInstaller.install(paths: paths, cliPath: cliPath, dryRun: dryRun, trust: trust)
             case .opencode: return try OpenCodePluginInstaller.install(paths: paths, cliPath: cliPath, dryRun: dryRun)
             case .antigravity: return try AntigravityHookInstaller.install(paths: paths, cliPath: cliPath, dryRun: dryRun)
+            case .pi: return try PiExtensionInstaller.install(paths: paths, cliPath: cliPath, dryRun: dryRun)
             }
         }
     }

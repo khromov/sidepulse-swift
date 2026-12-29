@@ -9,9 +9,9 @@ mount as FAT volumes and are driven by writing a small DSL to `LEDS.LED`
 ## Scope
 
 In scope:
-- Agent status monitoring through hooks, for **Claude Code**, **Codex**, **OpenCode** and **Antigravity**.
-  - Hook install and uninstall, including Codex trust hashes and the OpenCode
-    plugin (OpenCode has no hook settings).
+- Agent status monitoring through hooks, for **Claude Code**, **Codex**, **OpenCode**, **Antigravity** and **Pi**.
+  - Hook install and uninstall, including Codex trust hashes, the OpenCode
+    plugin and the Pi extension (neither has hook settings).
   - Removal of Python-era hooks.
   - `doctor`.
 - The full status state machine from the Python collector:
@@ -128,6 +128,13 @@ waiting records, tool records are dropped first. On exit it kills the CLI still
 running and sends that record and the waiting ones synchronously. The plugin subscribes again,
 with a growing pause, when the event stream ends or fails.
 
+Pi has no hook settings either. Its SidePulse extension (`extensions/sidepulse.js`
+in Pi's agent directory) runs inside each Pi process and shares the plugin's queue
+code (`AgentPluginInstaller.queueFunctions`). Pi awaits event handlers, so they only
+queue. Subagents are found through `SIDEPULSE_PI_SESSION`, which a session sets in
+its own environment for the processes and sessions it starts. Pi is not in the Python
+project (which only sees it through Herdr), so there is no upstream behavior to match.
+
 The app is the only thing that owns monitor state and LED writes. The runtime
 binds the socket before it writes anything. It holds an `flock` on
 `events.sock.lock` for as long as it serves, and only while holding it probes,
@@ -228,7 +235,8 @@ always agree. `SIDEPULSE_HOME` overrides the root; tests use it. A relative
 working directory. Agent config locations follow the agent's own overrides:
 `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex, and
 `OPENCODE_CONFIG_DIR`, then `XDG_CONFIG_HOME/opencode`, then
-`~/.config/opencode` for OpenCode (plugin: `plugins/sidepulse.js`). Antigravity
+`~/.config/opencode` for OpenCode (plugin: `plugins/sidepulse.js`), and
+`PI_CODING_AGENT_DIR` for Pi (extension: `extensions/sidepulse.js`). Antigravity
 always uses `~/.gemini/config/hooks.json`. An app
 started by launchd does not see a variable exported only in a shell, so it then
 uses the default location.
@@ -236,7 +244,7 @@ uses the default location.
 Files under the root (`~/Library/Application Support/SidePulse/`):
 - `settings.json`
 - `latest.json`
-- `logs/claude.jsonl`, `logs/codex.jsonl`, `logs/opencode.jsonl` and `logs/antigravity.jsonl` (rotated at
+- `logs/claude.jsonl`, `logs/codex.jsonl`, `logs/opencode.jsonl`, `logs/antigravity.jsonl` and `logs/pi.jsonl` (rotated at
   8 MB to `.1`). The hook's append never blocks: it refuses anything but a
   regular file, skips a rotation when another process holds the log's `flock`,
   and starts on a new line when an interrupted write left the last one
@@ -423,7 +431,7 @@ menu and Settings show no update controls.
 | Status | `SidePulseCore/Status/*` | models, `EventParser`, `ModeClassifier`, `DisplayNames`, `StatusEngine`, `SnapshotBuilder`, `LatestStore`, `LogScanner`, `CodexSessionIndex`, `CodexApprovalLog` |
 | LED | `SidePulseCore/LED/*` | `LedText`, `DeviceDiscovery`, `LedWriter`, `KeepaliveReader`, `AnimationLibrary`, `AnimationProfiles`, `LedProgram`, `AgentLedController`; `Firmware.swift`: `DeviceStatusFile` (uncached `STATUS.TXT` reads), `FirmwareInfo`, `FirmwareWriter`; `DotUSB` (hardware revision); `UncachedFile`, `ReadChannel` (READ2ME v1), `LedTransport` and `LedChannel` (injected as `CLIEnvironment.channel`) |
 | Settings | `SidePulseCore/Settings/*` | `SidePulseSettings` (tolerant JSON), `DarkHours`, `SettingsStore` (locked update) |
-| Hooks | `SidePulseCore/Hooks/*` | installers (Claude and Antigravity JSON, Codex TOML text, the OpenCode plugin generated from a JS template in `OpenCodePluginInstaller`), `HookInstaller.perform` (install/uninstall dispatch shared by the CLI and the app), `CodexTrust`, `HookDoctor`, `HookRuntime`, `AntigravityHook` (payload and reply), `CodexTranscript`, `OriginDetector`, `HookLogStore` |
+| Hooks | `SidePulseCore/Hooks/*` | installers (Claude and Antigravity JSON, Codex TOML text, the OpenCode plugin and the Pi extension generated from JS templates in `OpenCodePluginInstaller` and `PiExtensionInstaller`, with their shared parts in `AgentPluginInstaller`), `HookInstaller.perform` (install/uninstall dispatch shared by the CLI and the app), `CodexTrust`, `HookDoctor`, `HookRuntime`, `AntigravityHook` (payload and reply), `CodexTranscript`, `OriginDetector`, `HookLogStore` |
 | IPC | `SidePulseCore/IPC/*` | `IPCMessage`, `EventSocketClient`, `EventSocketServer` (accept-order delivery) |
 | System | `SidePulseCore/System/{Power,SleepWatcher,LaunchAgent,SDEjectGuardRule,CLILink,StreamDeckPlugin}.swift` | battery, keep-awake policy and `ProcessInfo` activity (`KeepAwakeAssertion`), sleep, wake and lid notifications (`SystemSleepWatcher`), launchd, the eject guard's card match and disk daemon pid, the `~/.local/bin/sidepulse` link (`CLILink`, `ShellPATH`, `ShellProfile`), the folder that registers the plugin with Stream Deck (`StreamDeckPlugin`) |
 | Runtime | `SidePulseCore/Runtime/*` | `LedSyncService`, `SidePulseRuntime` |
@@ -441,7 +449,7 @@ fast.
 - Swift 5 language mode, macOS 26+. Sparkle is the only third-party dependency,
   and only `SidePulseApp` links it; the CLI and `SidePulseCore` have none.
 - Tests use XCTest (`swift test`).
-- Tests never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`,
+- Tests never modify the real `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/.pi`,
   `~/Library/LaunchAgents`, Stream Deck's folder or `~/Library/Application Support/SidePulse` (a few legacy-hook tests read
   copies of the real agent configs). Use a temporary directory with
   `SidePulsePaths(environment: [...], home: tmp)` and `SIDEPULSE_HOME`.
@@ -472,11 +480,11 @@ fast.
   read-back rewrites a garbled file at the next sync.
 - The diagnostics log (`DiagnosticsLog`, `app.log`) uses plain POSIX writes.
 - Writes to third-party configs make a backup (`<file>.bak.<stamp>`) when they
-  change an existing file. The OpenCode plugin is SidePulse's own file: install
+  change an existing file. The OpenCode plugin and the Pi extension are SidePulse's own files: install
   backs up a changed older copy, and uninstall deletes it without a backup.
 - Hooks are identified by command markers (`HookCommand.isSidePulseCommand`),
-  never by log paths. The OpenCode plugin counts as ours only with the marker
-  line `OpenCodePluginInstaller.marker`; any other `sidepulse.js` is never
+  never by log paths. The OpenCode plugin and the Pi extension count as ours only with the marker
+  line `AgentPluginInstaller.marker`; any other `sidepulse.js` is never
   replaced or deleted.
 - The Codex installer edits `config.toml` as text and throws
   `HookInstallError.invalidStructure` rather than lose data: for hook tables it

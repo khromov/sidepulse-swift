@@ -6,7 +6,7 @@ public struct ProviderDoctorInfo: Sendable, Equatable {
     public var configExists: Bool
     public var agentDetected: Bool
     /// Codex: false when `[features]` turns hooks off; Claude: false under `"disableAllHooks": true`
-    /// or when the file does not parse; Antigravity: false when our group is `"enabled": false`; OpenCode: always true.
+    /// or when the file does not parse; Antigravity: false when our group is `"enabled": false`; OpenCode and Pi: always true.
     public var hooksEnabled: Bool
     public var installedEvents: [String]
     public var missingEvents: [String]
@@ -84,17 +84,18 @@ public enum HookDoctor {
             info.untrustedEvents = CodexHookInstaller.untrustedEvents(in: text, configPath: config.path)
             info.disabledEvents = CodexHookInstaller.disabledEvents(in: text, configPath: config.path)
             if !info.installedEvents.isEmpty, let note = CodexHookInstaller.hooksJSONNote(paths: paths) { info.notes.append(note) }
-        case .opencode:
-            guard OpenCodePluginInstaller.isSidePulsePlugin(text) else {
-                info.error = "not written by SidePulse; move it away, then run 'sidepulse install opencode'"
+        case .opencode, .pi:
+            guard let plugin = provider.plugin else { return info }
+            guard plugin.isSidePulsePlugin(text) else {
+                info.error = "not written by SidePulse; move it away, then run 'sidepulse install \(provider.rawValue)'"
                 return info
             }
-            info.installedEvents = OpenCodePluginInstaller.installedEvents(in: text)
-            let cli = OpenCodePluginInstaller.cliPath(in: text)
+            info.installedEvents = plugin.installedEvents(in: text)
+            let cli = plugin.cliPath(in: text)
             info.hookCLIPaths = cli.map { [$0] } ?? []
-            if checkVersions { info.error = OpenCodePluginInstaller.versionProblem(paths: paths) }
-            if info.error == nil, cli.map({ text != OpenCodePluginInstaller.source(cliPath: $0) }) ?? true {
-                info.error = OpenCodePluginInstaller.outdatedProblem
+            if checkVersions { info.error = plugin.versionProblem(paths: paths) }
+            if info.error == nil, cli.map({ text != plugin.source(cliPath: $0) }) ?? true {
+                info.error = plugin.outdatedProblem
             }
         case .antigravity:
             if !ClaudeHookInstaller.isBlank(text) {
@@ -171,7 +172,7 @@ public enum HookDoctor {
                 case .codex: lines.append("  hooks feature: disabled ([features] turns hooks off, so Codex runs no hooks)")
                 case .antigravity:
                     lines.append("  hooks feature: disabled (\"enabled\": false on the sidepulse group, so Antigravity runs no SidePulse hooks)")
-                case .opencode: break
+                case .opencode, .pi: break
                 }
             }
             lines += info.notes.map { "  note: \($0)" }
