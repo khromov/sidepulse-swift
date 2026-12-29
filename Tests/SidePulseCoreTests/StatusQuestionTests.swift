@@ -21,7 +21,8 @@ final class StatusQuestionTests: XCTestCase {
         for (key, value) in fields { payload[key] = value }
         clock += 1
         let record = HookRuntime.makeRecord(provider: provider, payload: Data(JSONValue.object(payload).serialized().utf8),
-                                            now: t0.addingTimeInterval(clock), origin: nil)
+                                            now: t0.addingTimeInterval(clock), origin: nil,
+                                            codexHome: URL(fileURLWithPath: "/Users/me/.codex"))
         engine.ingest(provider: provider.rawValue, line: record)
         return mode(provider, session)
     }
@@ -249,6 +250,16 @@ final class StatusQuestionTests: XCTestCase {
             XCTAssertEqual(mode(.codex), settled, event)
             XCTAssertEqual(settled, expected, event)
         }
+    }
+
+    /// Claude opens the session again after a compaction, which must not make it look unused.
+    func testQuittingAfterACompactionStillCompletesTheSession() {
+        for event in ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact"] { send(.claude, event) }
+        XCTAssertEqual(send(.claude, "SessionStart", ["source": .string("compact")]), .idleReady)
+        XCTAssertEqual(send(.claude, "SessionEnd"), .completed)
+
+        for event in ["SessionStart", "SessionEnd"] { send(.claude, event, ["source": .string("resume")]) }
+        XCTAssertNil(mode(.claude))
     }
 
     // MARK: Internal Codex sessions

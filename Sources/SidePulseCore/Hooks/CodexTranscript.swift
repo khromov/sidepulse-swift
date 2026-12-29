@@ -13,8 +13,8 @@ enum CodexTranscript {
     // MARK: Internal sessions
 
     /// Prompt suggestions and memory consolidation run as sessions the user never started.
-    static func isInternalSession(_ payload: JSONObject) -> Bool {
-        isSuggestionRequest(payload) || isMemoryRequest(payload) || isMemoryConsolidation(payload)
+    static func isInternalSession(_ payload: JSONObject, codexHome: URL? = nil) -> Bool {
+        isSuggestionRequest(payload) || isMemoryRequest(payload, codexHome: codexHome) || isMemoryConsolidation(payload)
     }
 
     private static func isSuggestionRequest(_ payload: JSONObject) -> Bool {
@@ -36,9 +36,14 @@ enum CodexTranscript {
 
     /// Newer Codex runs memory jobs without a transcript that could mark them; the folder and the prompt must both
     /// match, because a wrong match would hide a session of the user's.
-    private static func isMemoryRequest(_ payload: JSONObject) -> Bool {
-        guard let prompt = promptWithoutTranscript(payload), let cwd = payload["cwd"]?.stringValue,
-              let opening = memoryPrompts[URL(fileURLWithPath: cwd).lastPathComponent] else { return false }
+    private static func isMemoryRequest(_ payload: JSONObject, codexHome: URL?) -> Bool {
+        guard let codexHome, let prompt = promptWithoutTranscript(payload),
+              let cwd = PyText.nonEmptyString(payload["cwd"]) else { return false }
+        // Codex resolves symlinks in its home, which may not be how the environment spells it.
+        let folder = URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path
+        guard let opening = memoryPrompts.first(where: {
+            codexHome.appendingPathComponent($0.key).resolvingSymlinksInPath().path == folder
+        })?.value else { return false }
         // The templates are hard-wrapped, so a line break can fall between any two words.
         let words = opening.split(separator: " ")
         return prompt.split(maxSplits: words.count, whereSeparator: \.isWhitespace).starts(with: words)

@@ -529,6 +529,18 @@ final class HookRuntimeRunTests: XCTestCase {
         return payloads
     }
 
+    func testMemoryJobIsMarkedOnlyInCodexsOwnFolder() throws {
+        func isMarked(in folder: URL) throws -> Bool {
+            let payload: JSONObject = ["hook_event_name": .string("UserPromptSubmit"), "session_id": .string("s"), "transcript_path": .null,
+                                       "cwd": .string(folder.path), "prompt": .string("## Memory Writing Agent: Phase 2 (Consolidation)")]
+            runHook(JSONValue.object(payload).serialized(), arguments: ["--provider", "codex"])
+            let line = try XCTUnwrap(logLines(paths.logFile(for: "codex")).last)
+            return try JSONValue.parse(line)["internal_session"] == .bool(true)
+        }
+        XCTAssertTrue(try isMarked(in: home.appendingPathComponent(".codex/memories")))
+        XCTAssertFalse(try isMarked(in: home.appendingPathComponent("project/memories")))
+    }
+
     /// Payloads whose record has no event name are skipped, so they write nothing.
     private static func loggedHostilePayloads() -> [(String, Data)] {
         hostilePayloads().filter {

@@ -8,7 +8,8 @@ public enum HookRuntime {
                            paths: SidePulsePaths, now: Date = Date()) -> Int32 {
         guard let provider = providerArgument(arguments) else { return 0 }
         let record = makeRecord(provider: provider, event: argument("--event", in: arguments), payload: stdin, now: now,
-                                origin: OriginDetector.detect(provider: provider, environment: environment))
+                                origin: OriginDetector.detect(provider: provider, environment: environment),
+                                codexHome: paths.codexDir)
         // A payload without an event name, such as a hand-run command with no input, carries no status.
         guard record["hook_event_name"] != nil else { return 0 }
         let line = JSONValue.object(record).serialized()
@@ -103,7 +104,7 @@ public enum HookRuntime {
     /// Every field is length-capped so a hostile payload can never produce an oversized record; an origin in the
     /// payload, such as the OpenCode plugin's, wins over the detected one.
     public static func makeRecord(provider: HookProvider, event: String? = nil, payload: Data, now: Date,
-                                  origin: String?) -> JSONObject {
+                                  origin: String?, codexHome: URL? = nil) -> JSONObject {
         var record = JSONObject()
         record["logged_at"] = .string(TimeFormat.iso8601Millis(now))
 
@@ -173,10 +174,11 @@ public enum HookRuntime {
 
         record["session_title"] = scalar("session_title")
         if raw["fully_idle"] == .bool(false) { record["fully_idle"] = .bool(false) }
+        if raw["source"] == .string("compact") { record["source"] = .string("compact") }
         if provider == .codex {
             record["turn_id"] = scalar("turn_id")
             record["tool_use_id"] = scalar("tool_use_id")
-            if CodexTranscript.isInternalSession(raw) { record["internal_session"] = .bool(true) }
+            if CodexTranscript.isInternalSession(raw, codexHome: codexHome) { record["internal_session"] = .bool(true) }
             if CodexTranscript.hasPendingPlan(raw) { record["plan_review"] = .bool(true) }
         }
 
