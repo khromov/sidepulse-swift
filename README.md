@@ -344,7 +344,7 @@ the SidePulse plugin `~/.config/opencode/plugins/sidepulse.js` and notes when
 the installed OpenCode is older than 2.0, which cannot load it. For Antigravity
 it adds a `sidepulse` group to `~/.gemini/config/hooks.json`. For Pi it writes
 the SidePulse extension `~/.pi/agent/extensions/sidepulse.js` and notes when the
-installed Pi is older than 0.84.4, which does not report every state. Hook commands
+installed Pi is older than 1.1.0, which does not report every state. Hook commands
 call `~/.local/bin/sidepulse` when it links to the CLI inside a `SidePulse.app`,
 else that bundled CLI directly (or the running CLI for a development build).
 A `~/.local/bin/sidepulse` that is anything else, such as the Python install's,
@@ -382,7 +382,7 @@ that SidePulse did not write, for a plugin that differs from the one this
 SidePulse writes (`written by another SidePulse version; run 'sidepulse install
 opencode' to update it`), and when the `opencode` binary (`~/.opencode/bin` or
 `PATH`) is older than 2.0. Pi's extension is checked the same way, with the `pi`
-binary in `~/.pi/agent/bin` or on `PATH` and version 0.84.4. For Antigravity, a `sidepulse` group with
+binary in `~/.pi/agent/bin` or on `PATH` and version 1.1.0. For Antigravity, a `sidepulse` group with
 `"enabled": false` is reported as a disabled hooks feature. The app block reports the app binary, the LaunchAgent plist,
 whether the app is running (pid and version, labelled `headless 'sidepulse run'`
 for a headless owner) and the socket path. It ends with
@@ -1023,13 +1023,13 @@ records still waiting are sent when Pi exits.
 | `session_start`                                 | `SessionStart`, except after `/reload`                                                                                              |
 | `agent_start`                                   | `UserPromptSubmit`, with the prompt as you typed it. A retry or a message queued during the run adds no record                      |
 | `tool_execution_start`                          | `PreToolUse`, with the tool name and, for `bash`, the command. Tools called by another tool are left out                            |
-| `tool_execution_end`                            | `PostToolUse`, or `PostToolUseFailure` for a failed or blocked tool, once no other tool is running. A failure shows Blocked / Error |
-| `ui_prompt_start`, `ui_prompt_end`              | `PermissionRequest`, `PermissionResolved`, only during a run. Tools that start or end meanwhile add no records                      |
+| `tool_execution_end`                            | `PostToolUse`, or `PostToolUseFailure` for a failed or blocked tool, for the last of the tools running in parallel. A failure shows Blocked / Error |
+| `ui_prompt_start`, `ui_prompt_end`              | `PermissionRequest`, `PermissionResolved`, only during a run or while one starts. Tools that start or end meanwhile add no records                      |
 | `session_before_compact`                        | `PreCompact`                                                                                                                        |
 | `session_compact`, `session_compact_failed`     | `PostCompact`. After `/compact`, which starts no run: `Stop`, `Interrupt` when canceled or `StopFailure`                            |
 | `agent_settled`                                 | `Stop`, with the text of the last assistant message; `Interrupt` for an aborted run; `StopFailure`, with the message, after an error |
 | `session_info_changed`                          | `SessionRenamed`, which only changes the row's title                                                                                |
-| `session_shutdown`                              | `Interrupt`, only if a run was still open                                                                                           |
+| `session_shutdown`, or Ctrl-C in `pi -p`        | `Interrupt`, only if a run was still open                                                                                           |
 
 - **Asking.** Pi has no permission prompts of its own. Ask comes from dialogs that
   extensions open during a run, such as a permission gate or a question tool. A
@@ -1044,7 +1044,7 @@ records still waiting are sent when Pi exits.
   `StopFailure` or `Interrupt` closes subagent rows that are still open.
 - **Ids.** Rows show the last 8 characters of the session id, because its start is
   the time.
-- **Version.** It needs Pi 0.84.4 or later; install and doctor report an older one.
+- **Version.** It needs Pi 1.1.0 or later; install and doctor report an older one.
 
 ### The runtime
 
@@ -1117,6 +1117,8 @@ device, so only a write to that device counts. When the app is not running,
   shows Tool Running meanwhile. Its question tools do show Ask.
 - Pi: a project's trust prompt opens before the session starts, so it does not
   show Ask.
+- Pi: a program that embeds Pi and runs several independent sessions at once shows
+  them as subagents of the first, because nothing tells them apart from subagents.
 - The Codex and OpenCode rules ported from upstream `6d55225..7e2eff9` are tested
   against recorded events, not yet against the real tools.
 

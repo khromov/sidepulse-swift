@@ -208,6 +208,13 @@ final class PresentationSessionRowsTests: XCTestCase {
         XCTAssertEqual(rows.map(\.menuTitle), ["hi (CdEfGh12)  k", "hi (XwVuTs34)  k"])
     }
 
+    /// Regression: `pi --session-id my_task_12_34` kept its id in the title, because only the id's start was stripped.
+    func testPiIDsAreStrippedByTheirTail() {
+        let row = status("pi", "pi:session:my_task_12_34", "k: hi (sk_12_34)", .completed, age: 1,
+                         session: "my_task_12_34", cwd: "/x/k")
+        XCTAssertEqual(SessionRows.rows(for: [row], now: now, projectName: basename).map(\.title), ["hi"])
+    }
+
     func testCollidingRowWithoutSessionIDKeepsTitle() {
         let a = status("codex", "codex:unknown", "Same", .completed, age: 1)
         let b = status("codex", "codex:session:s2", "Same", .completed, age: 2, session: "s2")

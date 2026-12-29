@@ -71,14 +71,18 @@ final class HookInstallPiTests: XCTestCase {
         let box = try HookInstallSandbox()
         let binary = box.home.appendingPathComponent(".pi/agent/bin/pi")
         let cli = try box.makeBundledCLI()
-        let problem = "Pi 0.84.3 does not report every state to the SidePulse extension; update to Pi 0.84.4 or later"
-        try box.makeAgentBinary(at: binary, version: "0.84.3")
+        let problem = "Pi 1.0.9 does not report every state to the SidePulse extension; update to Pi 1.1.0 or later"
+        try box.makeAgentBinary(at: binary, version: "1.0.9")
         XCTAssertEqual(try PiExtensionInstaller.install(paths: box.paths, cliPath: cli, dryRun: false).notes, [problem])
         XCTAssertEqual(HookDoctor.inspect(paths: box.paths, provider: .pi, checkVersions: true).error, problem)
-        for version in ["0.84.4", "0.100.0", "1.12.0"] {
+        for version in ["1.1.0", "1.12.0", "1.100.0"] {
             try box.makeAgentBinary(at: binary, version: version)
             XCTAssertNil(PiExtensionInstaller.versionProblem(paths: box.paths), version)
         }
+
+        try box.makeAgentBinary(at: box.root.appendingPathComponent("pi/bin/pi"), version: "1.0.9")
+        let moved = SidePulsePaths(environment: ["PI_CODING_AGENT_DIR": box.root.appendingPathComponent("pi").path], home: box.home)
+        XCTAssertEqual(PiExtensionInstaller.versionProblem(paths: moved), problem, "Pi installs into its agent directory")
     }
 
     // MARK: The extension script
@@ -155,6 +159,38 @@ final class HookInstallPiTests: XCTestCase {
         ])
     }
 
+    /// Regression: a dialog that holds up a run's start was taken for one from an idle command, so the row stayed Idle.
+    func testDialogsAtTheStartOfARunAsk() throws {
+        let busy = #"{"idle":false}"#
+        try check([
+            #"["input",{"text":"go"}]"#,
+            #"["ui_prompt_start",{"kind":"confirm","title":"May it run?"},\#(busy)]"#,
+            #"["ui_prompt_end",{"kind":"confirm"},\#(busy)]"#,
+            #"["before_agent_start",{"prompt":"go"}]"#,
+            #"["agent_start"]"#,
+            #"["agent_settled",{"aborted":false}]"#,
+            // `/tree` and `/compact` are not idle either, and a refused one reports no end.
+            #"["ui_prompt_start",{"kind":"confirm","title":"Leave this branch?"},\#(busy)]"#,
+            #"["ui_prompt_end",{"kind":"confirm"},\#(busy)]"#,
+        ], [
+            #"{"hook_event_name":"PermissionRequest","session_id":"A","cwd":"/work/projA","message":"Pi is asking: May it run?"}"#,
+            #"{"hook_event_name":"PermissionResolved","session_id":"A","cwd":"/work/projA"}"#,
+            #"{"hook_event_name":"UserPromptSubmit","session_id":"A","cwd":"/work/projA","prompt":"go"}"#,
+            #"{"hook_event_name":"Stop","session_id":"A","cwd":"/work/projA","last_assistant_message":""}"#,
+        ])
+    }
+
+    /// Regression: Ctrl-C ends `pi -p` without any event, which left the row on Working until the idle timeout.
+    func testCtrlCReportsTheOpenRun() throws {
+        let start = [#"["session_start",{"reason":"startup"},{"mode":"print"}]"#, #"["agent_start"]"#]
+        func names(_ steps: [String]) throws -> [String] {
+            try records(try HookInstallSandbox(), steps + [#"["SIGINT"]"#], environment: ["PI_CODING_AGENT": "true"], status: SIGINT)
+                .map { try XCTUnwrap(JSONValue.parse($0)["hook_event_name"]?.stringValue) }
+        }
+        XCTAssertEqual(try names(start).last, "Interrupt")
+        XCTAssertEqual(try names(start + [#"["agent_settled",{"aborted":false}]"#]).last, "Stop")
+    }
+
     func testCompactionEndsTheRowItStarted() throws {
         try check([
             #"["session_compact_failed",{"reason":"manual","errorMessage":"Nothing to compact"}]"#,
@@ -211,6 +247,22 @@ final class HookInstallPiTests: XCTestCase {
         ])
     }
 
+    /// Regression: Pi's SDK starts a session without `session_start` unless its extensions are bound, so such a subagent
+    /// showed as a session of its own; and a disposed session kept adopting the ones after it.
+    func testSessionsStartedThroughTheSDK() throws {
+        let run = { (id: String) in [#"["agent_start",{},{"id":"\#(id)","mode":"print"}]"#,
+                                     #"["agent_settled",{"aborted":false},{"id":"\#(id)","mode":"print"}]"#] }
+        try check([#"["session_start",{"reason":"startup"},{"mode":"print"}]"#, #"["load"]"#] + run("B")
+            + [#"["dispose","A"]"#, #"["load"]"#, #"["session_start",{"reason":"startup"},{"id":"C","mode":"print"}]"#] + run("C"), [
+            #"{"hook_event_name":"SessionStart","session_id":"A","cwd":"/work/projA"}"#,
+            #"{"hook_event_name":"SubagentStart","session_id":"A","cwd":"/work/projA","agent_id":"B"}"#,
+            #"{"hook_event_name":"SubagentStop","session_id":"A","cwd":"/work/projA","agent_id":"B","last_assistant_message":""}"#,
+            #"{"hook_event_name":"SessionStart","session_id":"C","cwd":"/work/projA"}"#,
+            #"{"hook_event_name":"UserPromptSubmit","session_id":"C","cwd":"/work/projA"}"#,
+            #"{"hook_event_name":"Stop","session_id":"C","cwd":"/work/projA","last_assistant_message":""}"#,
+        ])
+    }
+
     func testQueuedRecordsAreSentWhenPiExits() throws {
         let box = try HookInstallSandbox()
         let names = try records(box, [
@@ -229,12 +281,13 @@ final class HookInstallPiTests: XCTestCase {
         for (record, expected) in zip(received, expected) { XCTAssertEqual(record, expected, file: file, line: line) }
     }
 
-    /// Each step is `[event name, event, context]`; `["load"]` loads the extension again, as Pi does for each session.
+    /// Each step is `[event name, event, context]`; `["load"]` loads the extension again, as Pi does for each session,
+    /// `["dispose", id]` makes that session's contexts throw, and `["SIGINT"]` signals the process.
     private func records(_ box: HookInstallSandbox, _ steps: [String], exitAtOnce: Bool = false, extraCLI: String = "",
-                         environment: [String: String] = [:]) throws -> [String] {
+                         environment: [String: String] = [:], status: Int32 = 0) throws -> [String] {
         let lines = try box.runPlugin(PiExtensionInstaller.self, driver: Self.driver,
                                       config: #"{"exitAtOnce":\#(exitAtOnce),"steps":[\#(steps.joined(separator: ",\n"))]}"#,
-                                      extraCLI: extraCLI, environment: ["SIDEPULSE_PI_SESSION": ""].merging(environment) { $1 })
+                                      extraCLI: extraCLI, environment: ["SIDEPULSE_PI_SESSION": ""].merging(environment) { $1 }, status: status)
         let origin = #","agent_origin":"Pi"}"#
         XCTAssertTrue(lines.allSatisfy { $0.hasSuffix(origin) }, lines.joined(separator: "\n"))
         return lines.map { String($0.dropLast(origin.count)) + "}" }
@@ -245,13 +298,24 @@ final class HookInstallPiTests: XCTestCase {
     const { exitAtOnce, steps } = JSON.parse(readFileSync("driver.json", "utf8"))
     const { default: extension } = await import("./sidepulse.js")
     let handlers
+    const gone = new Set()
+    // Like the signal-exit library in Pi, which ends the process only when no other listener is there.
+    const signalExit = () => {
+      if (process.listenerCount("SIGINT") > 1) return
+      process.off("SIGINT", signalExit)
+      process.kill(process.pid, "SIGINT")
+    }
+    if (steps.some(([name]) => name === "SIGINT")) process.on("SIGINT", signalExit)
     const load = () => { handlers = {}; extension({ on: (name, handler) => { handlers[name] = handler } }) }
     load()
-    for (const [name, event = {}, { id = "A", mode = "tui", name: title } = {}] of steps) {
+    for (const [name, event = {}, { id = "A", mode = "tui", name: title, idle = true } = {}] of steps) {
       if (name === "load") { load(); continue }
+      if (name === "dispose") { gone.add(event); continue }
+      if (name === "SIGINT") { process.kill(process.pid, "SIGINT"); await new Promise((resolve) => setTimeout(resolve, 5000)); continue }
       if (name === "agent_end") continue
       const sessionManager = { getSessionId: () => id, getSessionName: () => title }
-      if (await handlers[name](event, { mode, cwd: "/work/projA", sessionManager }) !== undefined) console.log(`${name} returned a value`)
+      const ctx = { mode, sessionManager, isIdle: () => idle, get cwd() { if (gone.has(id)) throw new Error("stale"); return "/work/projA" } }
+      if (await handlers[name](event, ctx) !== undefined) console.log(`${name} returned a value`)
     }
     if (exitAtOnce) process.exit(0)
     const deadline = Date.now() + 20000

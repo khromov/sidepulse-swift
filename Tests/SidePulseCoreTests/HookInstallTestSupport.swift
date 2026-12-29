@@ -57,7 +57,7 @@ final class HookInstallSandbox {
 
     /// Runs `driver` under Bun or Node beside the plugin's copies, and returns the records a fake CLI received, in order.
     func runPlugin(_ installer: any AgentPluginInstaller.Type, driver: String, config: String, copies: [String] = ["."],
-                   extraCLI: String = "", environment: [String: String] = [:]) throws -> [String] {
+                   extraCLI: String = "", environment: [String: String] = [:], status: Int32 = 0) throws -> [String] {
         guard let runtime = Self.javaScriptRuntime() else { throw XCTSkip("neither bun nor node is installed") }
         let received = root.appendingPathComponent("received.txt")
         let cli = root.appendingPathComponent("fake cli")
@@ -82,6 +82,7 @@ final class HookInstallSandbox {
         let deadline = Date().addingTimeInterval(30)
         while process.isRunning && Date() < deadline { usleep(20_000) }
         if process.isRunning { process.terminate() }
+        XCTAssertEqual(process.terminationStatus, status)
         XCTAssertEqual(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "",
                        "the plugin never writes to stdout or stderr")
 
