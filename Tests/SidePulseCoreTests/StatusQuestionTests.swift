@@ -21,7 +21,8 @@ final class StatusQuestionTests: XCTestCase {
         for (key, value) in fields { payload[key] = value }
         clock += 1
         let record = HookRuntime.makeRecord(provider: provider, payload: Data(JSONValue.object(payload).serialized().utf8),
-                                            now: t0.addingTimeInterval(clock), origin: nil)
+                                            now: t0.addingTimeInterval(clock), origin: nil,
+                                            codexHome: URL(fileURLWithPath: "/Users/me/.codex"))
         engine.ingest(provider: provider.rawValue, line: record)
         return mode(provider, session)
     }
@@ -251,6 +252,16 @@ final class StatusQuestionTests: XCTestCase {
         }
     }
 
+    /// Claude opens the session again after a compaction, which must not make it look unused.
+    func testQuittingAfterACompactionStillCompletesTheSession() {
+        for event in ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact"] { send(.claude, event) }
+        XCTAssertEqual(send(.claude, "SessionStart", ["source": .string("compact")]), .idleReady)
+        XCTAssertEqual(send(.claude, "SessionEnd"), .completed)
+
+        for event in ["SessionStart", "SessionEnd"] { send(.claude, event, ["source": .string("resume")]) }
+        XCTAssertNil(mode(.claude))
+    }
+
     // MARK: Internal Codex sessions
 
     func testInternalSessionLosesItsRowsAndStaysHidden() {
@@ -270,6 +281,22 @@ final class StatusQuestionTests: XCTestCase {
         XCTAssertEqual(live.statuses, [:])
         live.prune(now: t0.addingTimeInterval(1_000_000))
         XCTAssertEqual(live.knownInternalSessions, [:])
+    }
+
+    /// Regression (upstream issue 112): these jobs send no Stop, so the row stayed on Working until the idle timeout.
+    func testMemoryJobWithoutATranscriptGetsNoRow() {
+        let prompt = "## Memory Writing Agent: Phase 2 (Consolidation)\n\nYou are a Memory Writing Agent."
+        let steps: [(String, JSONObject)] = [
+            ("SessionStart", [:]), ("UserPromptSubmit", ["prompt": .string(prompt)]),
+            ("PreToolUse", ["tool_name": .string("Bash")]), ("PostToolUse", ["tool_name": .string("Bash")]),
+        ]
+        for (event, fields) in steps {
+            var payload = fields
+            payload["transcript_path"] = .null
+            payload["cwd"] = .string("/Users/me/.codex/memories")
+            send(.codex, event, payload)
+        }
+        XCTAssertEqual(engine.statuses, [:])
     }
 
     // MARK: Acknowledging

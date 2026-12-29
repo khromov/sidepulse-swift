@@ -13,15 +13,40 @@ enum CodexTranscript {
     // MARK: Internal sessions
 
     /// Prompt suggestions and memory consolidation run as sessions the user never started.
-    static func isInternalSession(_ payload: JSONObject) -> Bool {
-        isSuggestionRequest(payload) || isMemoryConsolidation(payload)
+    static func isInternalSession(_ payload: JSONObject, codexHome: URL? = nil) -> Bool {
+        isSuggestionRequest(payload) || isMemoryRequest(payload, codexHome: codexHome) || isMemoryConsolidation(payload)
     }
 
     private static func isSuggestionRequest(_ payload: JSONObject) -> Bool {
-        guard payload["hook_event_name"] == .string("UserPromptSubmit"), payload["transcript_path"]?.isNull ?? true,
-              let prompt = payload["prompt"]?.stringValue else { return false }
-        return prompt.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+        promptWithoutTranscript(payload)?.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
             .map { String($0) == suggestionPrompt } ?? false
+    }
+
+    private static func promptWithoutTranscript(_ payload: JSONObject) -> String? {
+        guard payload["hook_event_name"] == .string("UserPromptSubmit"),
+              payload["transcript_path"]?.isNull ?? true else { return nil }
+        return payload["prompt"]?.stringValue
+    }
+
+    /// The openings of Codex's own prompt templates, by the folder in its home each job runs in.
+    private static let memoryPrompts = [
+        "memories": "## Memory Writing Agent:",
+        "memories_v2": "Consolidate the supplied rollout summaries into `memory_summary.md`",
+    ]
+
+    /// Newer Codex runs memory jobs without a transcript that could mark them; the folder and the prompt must both
+    /// match, because a wrong match would hide a session of the user's.
+    private static func isMemoryRequest(_ payload: JSONObject, codexHome: URL?) -> Bool {
+        guard let codexHome, let prompt = promptWithoutTranscript(payload),
+              let cwd = PyText.nonEmptyString(payload["cwd"]) else { return false }
+        // Codex resolves symlinks in its home, which may not be how the environment spells it.
+        let folder = URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path
+        guard let opening = memoryPrompts.first(where: {
+            codexHome.appendingPathComponent($0.key).resolvingSymlinksInPath().path == folder
+        })?.value else { return false }
+        // The templates are hard-wrapped, so a line break can fall between any two words.
+        let words = opening.split(separator: " ")
+        return prompt.split(maxSplits: words.count, whereSeparator: \.isWhitespace).starts(with: words)
     }
 
     private static func isMemoryConsolidation(_ payload: JSONObject) -> Bool {

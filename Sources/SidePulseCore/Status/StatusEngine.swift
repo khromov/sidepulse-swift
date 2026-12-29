@@ -23,6 +23,9 @@ public final class StatusEngine {
     private var backgroundTasks: [String: Set<String>] = [:]
     /// Codex sessions the user never started, by the time they were last seen.
     private var internalSessions: [String: Date] = [:]
+    /// When a session ended without having been used, because an older saved row or a repeated SessionEnd would
+    /// otherwise bring its row back.
+    private(set) var unusedEnds: [String: Date] = [:]
     private(set) var approvals = CodexApprovalTracker()
 
     /// The socket server stops waiting for a stalled message after about 0.25 s, so it
@@ -59,12 +62,23 @@ public final class StatusEngine {
         trackPendingPermissions(event)
         completeFinishedSubagents(after: event)
         let key = status.agentID
+        if endUnusedSession(event) { return nil }
         let notificationType = PyText.strip(PyText.str(event.raw["notification_type"])).lowercased()
         if Self.shouldIgnoreTransition(from: statuses[key], to: status, pending: pending[key] ?? [],
                                        notificationType: notificationType) { return nil }
         let row = uncoveringPrompt(status)
         statuses[key] = row
         return row
+    }
+
+    /// Done would announce work nobody did when nothing happened since the session opened.
+    private func endUnusedSession(_ event: HookEvent) -> Bool {
+        let key = event.statusKey
+        guard event.eventName == "SessionEnd",
+              statuses[key].map({ $0.eventName == "SessionStart" }) ?? (unusedEnds[key] != nil) else { return false }
+        statuses[key] = nil
+        unusedEnds[key] = event.loggedAt
+        return true
     }
 
     /// A question hides a command prompt of its session that is still open, so answering it brings that one back.
@@ -129,7 +143,8 @@ public final class StatusEngine {
     public func reconcile(with recovery: LogRecovery) -> Bool {
         internalSessions.merge(recovery.internalSessions) { max($0, $1) }
         let discarded = discardInternalSessions()
-        let changed = reconcile(with: recovery.statuses) || discarded
+        let ended = discardUnusedSessions(endedAt: recovery.unusedEnds)
+        let changed = reconcile(with: recovery.statuses) || discarded || ended
         let scanned = Dictionary(recovery.statuses.map { ($0.agentID, $0) }, uniquingKeysWith: { first, _ in first })
         for (key, signatures) in recovery.pendingPermissions {
             guard let row = statuses[key], let scannedRow = scanned[key], row.eventName == "PermissionRequest",
@@ -140,6 +155,16 @@ public final class StatusEngine {
         approvals.merge(recovery.approvals)
         dropAnsweredApprovals()
         return changed
+    }
+
+    private func discardUnusedSessions(endedAt ends: [String: Date]) -> Bool {
+        unusedEnds.merge(ends) { max($0, $1) }
+        let keys = ends.filter { key, end in statuses[key].map { $0.updatedAt <= end } ?? false }.keys
+        for key in keys {
+            statuses[key] = nil
+            pending[key] = nil
+        }
+        return !keys.isEmpty
     }
 
     /// Uses the absolute age so a row dated in the future (a backward clock jump) is
@@ -154,6 +179,7 @@ public final class StatusEngine {
         backgroundTasks = backgroundTasks.filter { statuses[$0.key] != nil }
         approvals.prune { statuses[$0] != nil }
         internalSessions = internalSessions.filter { keep($0.value) }
+        unusedEnds = unusedEnds.filter { keep($0.value) }
         dropAnsweredApprovals()
     }
 
@@ -334,8 +360,10 @@ public final class StatusEngine {
             displayName = label
         }
 
+        // Claude opens a session again after compacting it, which must not make the session look unused.
+        let compacted = event.eventName == "SessionStart" && event.raw["source"] == .string("compact")
         return AgentStatus(provider: event.provider, agentID: event.statusKey, displayName: displayName,
-                           mode: mode, updatedAt: event.loggedAt, eventName: event.eventName,
+                           mode: mode, updatedAt: event.loggedAt, eventName: compacted ? "PostCompact" : event.eventName,
                            sessionID: event.sessionID, cwd: event.cwd, toolName: event.toolName,
                            message: event.message, origin: event.origin ?? metadata.origin)
     }
