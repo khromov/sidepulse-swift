@@ -272,6 +272,22 @@ final class StatusQuestionTests: XCTestCase {
         XCTAssertEqual(live.knownInternalSessions, [:])
     }
 
+    /// Regression (upstream issue 112): these jobs send no Stop, so the row stayed on Working until the idle timeout.
+    func testMemoryJobWithoutATranscriptGetsNoRow() {
+        let prompt = "## Memory Writing Agent: Phase 2 (Consolidation)\n\nYou are a Memory Writing Agent."
+        let steps: [(String, JSONObject)] = [
+            ("SessionStart", [:]), ("UserPromptSubmit", ["prompt": .string(prompt)]),
+            ("PreToolUse", ["tool_name": .string("Bash")]), ("PostToolUse", ["tool_name": .string("Bash")]),
+        ]
+        for (event, fields) in steps {
+            var payload = fields
+            payload["transcript_path"] = .null
+            payload["cwd"] = .string("/Users/me/.codex/memories")
+            send(.codex, event, payload)
+        }
+        XCTAssertEqual(engine.statuses, [:])
+    }
+
     // MARK: Acknowledging
 
     private func acknowledge(_ key: String, after seconds: TimeInterval = 5) throws -> Bool {

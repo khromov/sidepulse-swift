@@ -59,6 +59,11 @@ public final class StatusEngine {
         trackPendingPermissions(event)
         completeFinishedSubagents(after: event)
         let key = status.agentID
+        if event.eventName == "SessionEnd", let row = statuses[key], row.eventName == "SessionStart" {
+            // Nothing happened since the session opened, so Done would announce work nobody did.
+            statuses[key] = nil
+            return nil
+        }
         let notificationType = PyText.strip(PyText.str(event.raw["notification_type"])).lowercased()
         if Self.shouldIgnoreTransition(from: statuses[key], to: status, pending: pending[key] ?? [],
                                        notificationType: notificationType) { return nil }

@@ -103,6 +103,24 @@ final class CodexTranscriptTests: XCTestCase {
         XCTAssertFalse(try isInternal(#"{"id":"\#(session)","source":"cli"}"#))
     }
 
+    func testMemoryJobWithoutATranscriptNeedsItsFolderAndPrompt() {
+        let v1 = "## Memory Writing Agent: Phase 2 (Consolidation)\n\nYou are a Memory Writing Agent."
+        let v2 = "Consolidate the supplied rollout summaries\ninto `memory_summary.md` so another\nagent understands the user."
+        func isInternal(_ prompt: String, in cwd: String, path: JSONValue = .null, event: String = "UserPromptSubmit") -> Bool {
+            CodexTranscript.isInternalSession(["hook_event_name": .string(event), "session_id": .string("s"),
+                                               "cwd": .string(cwd), "transcript_path": path, "prompt": .string(prompt)])
+        }
+        XCTAssertTrue(isInternal(v1, in: "/Users/me/.codex/memories"))
+        XCTAssertTrue(isInternal(v1, in: "/opt/codex home/memories/"))
+        XCTAssertTrue(isInternal(v2, in: "/Users/me/.codex/memories_v2"))
+        XCTAssertFalse(isInternal("Tidy up my memories", in: "/Users/me/.codex/memories"))
+        XCTAssertFalse(isInternal("Explain: " + v1, in: "/Users/me/.codex/memories"))
+        XCTAssertFalse(isInternal(v1, in: "/Users/me/project"))
+        XCTAssertFalse(isInternal(v2, in: "/Users/me/.codex/memories"))
+        XCTAssertFalse(isInternal(v1, in: "/Users/me/.codex/memories", path: .string("/x/rollout.jsonl")))
+        XCTAssertFalse(isInternal(v1, in: "/Users/me/.codex/memories", event: "Stop"))
+    }
+
     func testSuggestionRequestNeedsTheExactFirstLineAndNoTranscript() {
         let line = "This is an app-generated request for a suggested next user message. The user did not write this message."
         func isInternal(_ prompt: String, path: JSONValue? = nil, event: String = "UserPromptSubmit") -> Bool {

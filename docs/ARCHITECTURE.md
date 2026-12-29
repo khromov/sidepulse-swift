@@ -72,16 +72,17 @@ Out of scope (dropped on purpose):
 ## Upstream sync
 
 The Python project was last compared at commit
-`7e2eff91587ea7e4ca1af8f1e5dfcdfb9afc6228` (2026-12-21); everything up to there is ported, listed as out of
-scope above, or noted here. To continue, review `git log 7e2eff9..origin/main` in
+`4fb9f1de2909903ab9526342af7d683c31d114b4` (2026-12-27); everything up to there is ported, listed as out of
+scope above, or noted here. To continue, review `git log 4fb9f1d..origin/main` in
 `../sidepulse`, then update this section.
 
 | Upstream range | Date | Ported |
 |---|---|---|
 | `48a04b8..6d55225` | 2026-10-04 | firmware commands, `STATUS.TXT` keepalive |
 | `6d55225..7e2eff9` | 2026-12-25 | Claude and Codex question, compaction and failure rules; Codex plan reviews, internal sessions and approvals; OpenCode answers, renames and exit flush; Antigravity; Neon; Dark Hours; Acknowledge Done; Dot revisions, `--all` and in-app firmware upgrades; eject guard recovery |
+| `7e2eff9..4fb9f1d` | 2026-12-29 | unused sessions leave no row when they end |
 
-Deliberate differences in the last range:
+Deliberate differences in `6d55225..7e2eff9`:
 - One idle timeout and one retention setting stay separate; upstream merged them (`1df7c05`).
 - Claude's browser tool does not turn to Ask after 10 seconds (`0d0d867`).
 - Codex transcripts are read in the hook, which logs only the outcome, instead of in the daemon.
@@ -92,6 +93,15 @@ Deliberate differences in the last range:
   instead of taking `--device`.
 - Antigravity subagents report under their root conversation, a cancelled turn is Idle, and the current
   upper-case termination reasons are understood.
+
+Deliberate differences in `7e2eff9..4fb9f1d`:
+- Any unused session loses its row when it ends, not only a resumed one (`8bc6b82`).
+- Codex memory jobs without a transcript are hidden, which upstream has not merged yet (upstream issue 112, pull
+  request 101).
+- Codex cloud threads read from the ChatGPT desktop app's log are not ported (`a82b9a9`, `d2d043a`): the log is
+  undocumented and misses some states.
+- Claude Code cloud sessions need the relay (`e3aec33`, `fecd624`), and the launcher app, DMG and `PATH` setup
+  (`5c5cfe1`, `45e5d5d`, `3789a2a`) are covered by this app and its Settings.
 
 ## Processes
 

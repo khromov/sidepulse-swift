@@ -114,6 +114,44 @@ final class StatusEngineTests: XCTestCase {
         XCTAssertEqual(engine.statuses["claude:session:s"]?.mode, .waitingForInput)
     }
 
+    // MARK: Unused sessions
+
+    private func engine(running events: [String]) -> StatusEngine {
+        let engine = StatusEngine()
+        for (index, event) in events.enumerated() {
+            engine.ingest(provider: "claude", line: claudeLine(event, at: TimeInterval(index * 10), ["session_id": .string("s")]))
+        }
+        return engine
+    }
+
+    func testQuittingAnUnusedSessionLeavesNoRow() {
+        for events in [["SessionStart", "SessionEnd"],
+                       ["UserPromptSubmit", "Stop", "SessionEnd", "SessionStart", "SessionEnd"]] {
+            let engine = engine(running: events)
+            XCTAssertEqual(engine.statuses, [:], "\(events)")
+            XCTAssertEqual(engine.snapshot(now: t0.addingTimeInterval(60)).aggregate.mode, .idleReady, "\(events)")
+        }
+    }
+
+    func testQuittingAUsedSessionStillCompletesIt() {
+        for events in [["SessionStart", "UserPromptSubmit", "SessionEnd"],
+                       ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"],
+                       ["SessionStart", "UserPromptSubmit", "Interrupt", "SessionEnd"],
+                       ["SessionEnd"]] {
+            XCTAssertEqual(engine(running: events).statuses["claude:session:s"]?.mode, .completed, "\(events)")
+        }
+    }
+
+    func testQuittingAnUnusedSessionStillClosesItsSubagents() {
+        let engine = engine(running: ["SessionStart"])
+        engine.ingest(provider: "claude", line: claudeLine("PreToolUse", at: 5, [
+            "session_id": .string("s"), "agent_id": .string("a"), "tool_name": .string("Bash"),
+        ]))
+        engine.ingest(provider: "claude", line: claudeLine("SessionEnd", at: 10, ["session_id": .string("s")]))
+        XCTAssertNil(engine.statuses["claude:session:s"])
+        XCTAssertEqual(engine.statuses["claude:agent:a"]?.mode, .completed)
+    }
+
     func testSettledPostToolUseRowIsStillWorkingForTransitionRules() {
         // The row settles to Completed only in the snapshot, so a later Notification still applies.
         let engine = StatusEngine()
