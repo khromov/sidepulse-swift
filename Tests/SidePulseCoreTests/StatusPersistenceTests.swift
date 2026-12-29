@@ -242,6 +242,39 @@ final class StatusPersistenceTests: XCTestCase {
         XCTAssertEqual(restarted.pendingPermissions, [:])
     }
 
+    /// Regression: the scan leaves no row for a session that ended unused, so nothing corrected an older saved one,
+    /// which came back as Working or Ask.
+    func testSessionThatEndedUnusedWhileTheAppWasDownLosesItsSavedRow() throws {
+        let bash: JSONObject = ["tool_name": .string("Bash"), "tool_input": .object(["command": .string("ls")])]
+        let cases: [(saved: [JSONObject], missed: [JSONObject])] = [
+            ([claude("SessionStart", 0)], [claude("SessionEnd", 10)]),
+            ([claude("UserPromptSubmit", 0), claude("PreToolUse", 1, bash)],
+             [claude("Stop", 5), claude("SessionEnd", 6), claude("SessionStart", 20), claude("SessionEnd", 30)]),
+            ([claude("UserPromptSubmit", 0), claude("PermissionRequest", 1, bash)],
+             [claude("SessionEnd", 6), claude("SessionStart", 20), claude("SessionEnd", 30)]),
+        ]
+        for (saved, missed) in cases {
+            let live = StatusEngine()
+            for line in saved { live.ingest(provider: "claude", line: line) }
+            let restarted = try restart(from: live, lines: saved + missed)
+            XCTAssertEqual(restarted.statuses, [:])
+            XCTAssertEqual(restarted.pendingPermissions, [:])
+
+            // The runtime listens before it scans, so the last event can also arrive over the socket.
+            restarted.ingest(provider: "claude", line: try XCTUnwrap(missed.last))
+            XCTAssertEqual(restarted.statuses, [:])
+        }
+    }
+
+    func testRowNewerThanTheUnusedEndSurvivesARestart() throws {
+        let ended = [claude("SessionStart", 0), claude("SessionEnd", 10)]
+        let live = StatusEngine()
+        live.ingest(provider: "claude", line: claude("UserPromptSubmit", 20))
+        XCTAssertEqual(try restart(from: live, lines: ended).statuses["claude:session:s"]?.mode, .working)
+        let resumed = try restart(from: StatusEngine(), lines: ended + [claude("UserPromptSubmit", 20), claude("SessionEnd", 30)])
+        XCTAssertEqual(resumed.statuses["claude:session:s"]?.mode, .completed)
+    }
+
     // MARK: scan
 
     func testScanSortsStablyAcrossSources() throws {

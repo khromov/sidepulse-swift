@@ -31,6 +31,7 @@ public struct LogRecovery: Sendable {
     public var statuses: [AgentStatus]
     var pendingPermissions: [String: Set<String>]
     var internalSessions: [String: Date] = [:]
+    var unusedEnds: [String: Date] = [:]
     var approvals = CodexApprovalTracker()
 }
 
@@ -81,7 +82,8 @@ public enum LogScanner {
             $0.updatedAt != $1.updatedAt ? $0.updatedAt > $1.updatedAt : $0.agentID < $1.agentID
         }
         return LogRecovery(statuses: statuses, pendingPermissions: engine.pendingPermissions,
-                           internalSessions: engine.knownInternalSessions, approvals: engine.approvals)
+                           internalSessions: engine.knownInternalSessions, unusedEnds: engine.unusedEnds,
+                           approvals: engine.approvals)
     }
 
     /// A provider's sources (oldest first, like `defaultSources`) share one window read

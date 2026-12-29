@@ -103,6 +103,32 @@ final class CodexTranscriptTests: XCTestCase {
         XCTAssertFalse(try isInternal(#"{"id":"\#(session)","source":"cli"}"#))
     }
 
+    func testMemoryJobWithoutATranscriptNeedsItsFolderAndPrompt() throws {
+        let v1 = "## Memory Writing Agent: Phase 2 (Consolidation)\n\nYou are a Memory Writing Agent."
+        let v2 = "Consolidate the supplied rollout summaries\ninto `memory_summary.md` so another\nagent understands the user."
+        let home = root.appendingPathComponent("codex home"), link = root.appendingPathComponent("link")
+        for folder in ["memories", "memories_v2"] {
+            try FileManager.default.createDirectory(at: home.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: home)
+        func isInternal(_ prompt: String, in cwd: String, home codexHome: URL? = nil, path: JSONValue = .null,
+                        event: String = "UserPromptSubmit") -> Bool {
+            CodexTranscript.isInternalSession(["hook_event_name": .string(event), "session_id": .string("s"), "cwd": .string(cwd),
+                                               "transcript_path": path, "prompt": .string(prompt)], codexHome: codexHome ?? home)
+        }
+        let memories = home.path + "/memories"
+        XCTAssertTrue(isInternal(v1, in: memories))
+        XCTAssertTrue(isInternal(v1, in: memories + "/"))
+        XCTAssertTrue(isInternal(v2, in: memories + "_v2"))
+        XCTAssertTrue(isInternal(v1, in: memories, home: link), "Codex reports the resolved folder")
+        XCTAssertFalse(isInternal("Tidy up my memories", in: memories))
+        XCTAssertFalse(isInternal("Explain: " + v1, in: memories))
+        XCTAssertFalse(isInternal(v1, in: "/Users/me/project/memories"), "a project folder of that name")
+        XCTAssertFalse(isInternal(v2, in: memories))
+        XCTAssertFalse(isInternal(v1, in: memories, path: .string("/x/rollout.jsonl")))
+        XCTAssertFalse(isInternal(v1, in: memories, event: "Stop"))
+    }
+
     func testSuggestionRequestNeedsTheExactFirstLineAndNoTranscript() {
         let line = "This is an app-generated request for a suggested next user message. The user did not write this message."
         func isInternal(_ prompt: String, path: JSONValue? = nil, event: String = "UserPromptSubmit") -> Bool {

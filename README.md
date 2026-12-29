@@ -432,7 +432,7 @@ animation.
 | Tool Running       | 3        | Working  | `ember-tide`                 | `PreToolUse`                                                                                                                                  |
 | Long Task Progress | 4        | Working  | `ember-tide`                 | Not produced by any event today                                                                                                               |
 | Working            | 5        | Working  | `ember-tide`                 | `UserPromptSubmit`, `PreInvocation`, `SubagentStart`, a successful `PostToolUse`, an answered prompt (`PermissionResolved`), `PreCompact` and `PostCompact` (not from Claude)                                                  |
-| Completed          | 6        | Done     | `solid-green`                | `Stop`/`SubagentStop`, `SessionEnd`, a subagent closed along with its session or its parent's turn (see Subagents below)                      |
+| Completed          | 6        | Done     | `solid-green`                | `Stop`/`SubagentStop`, `SessionEnd` (see Unused sessions below), a subagent closed along with its session or its parent's turn (see Subagents below) |
 | Idle / Ready       | 7        | Idle     | `solid-blue`                 | `SessionStart`, `Interrupt` (Codex, OpenCode, Antigravity, Pi), a session you acknowledged                                                                                                 |
 
 How the global display state is chosen:
@@ -488,7 +488,12 @@ How the global display state is chosen:
 - **Codex's failed commands** never show as an error, because Codex handles them
   itself.
 - **Codex's own sessions.** Prompt suggestions, safety checks and memory jobs run
-  as sessions you never started. They get no rows.
+  as sessions you never started. They get no rows. A memory job is recognized by
+  its transcript, or, when it has none, by running in the `memories` or
+  `memories_v2` folder of Codex's home with the opening of Codex's own prompt.
+- **Unused sessions.** Quitting a session that did nothing since its
+  `SessionStart`, new or resumed, removes its row instead of showing Completed.
+  A compacted session counts as used.
 - **Compaction.** Claude can compact an idle session (`/compact`), so its
   `PreCompact` and `PostCompact` change nothing.
 - **Subagents.** Claude sends no `SubagentStop` for a subagent killed with its
@@ -928,9 +933,11 @@ On every event, `sidepulse hook-log`:
      on `Stop`/`SubagentStop` (up to 32 ids of up to 128 characters; omitted
      when the list does not fit);
    - for Codex, the turn and tool-call ids, and two flags the hook works out from
-     the session's transcript: `internal_session` and `plan_review`. The
-     transcript's text and path are not logged;
-   - `session_title` (OpenCode, after a rename; Pi, for a named session) and `fully_idle` (Antigravity);
+     the session's transcript: `internal_session` (or from the folder and prompt
+     when there is no transcript) and `plan_review`. The transcript's text and
+     path are not logged;
+   - `session_title` (OpenCode, after a rename; Pi, for a named session), `fully_idle` (Antigravity) and
+     `source`, only when a `SessionStart` follows a compaction;
    - the detected origin.
 
    Invalid JSON, including JSON nested more than 128 levels deep, becomes a
