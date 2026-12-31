@@ -61,6 +61,7 @@ final class ProtocolTests: XCTestCase {
                        KeySettings(provider: .opencode, animate: false))
         XCTAssertEqual(KeySettings(["provider": .string("antigravity")]),
                        KeySettings(provider: .antigravity, animate: true))
+        XCTAssertEqual(KeySettings(["provider": .string("pi")]), KeySettings(provider: .pi, animate: true))
         XCTAssertEqual(KeySettings(["provider": .string("all")]).provider, nil)
     }
 }

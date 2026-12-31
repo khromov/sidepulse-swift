@@ -122,6 +122,11 @@ final class StatusDisplayNamesTests: XCTestCase {
         XCTAssertNil(DisplayNames.cachedProjectName(cwd: ""))
     }
 
+    func testShortIDUsesTheTailOfPiIDs() {
+        XCTAssertEqual(DisplayNames.shortID("01a2c2b4-4081-729d-9978-18d79207968d", provider: "pi"), "9207968d")
+        XCTAssertEqual(DisplayNames.shortID("01a2c2b4-4081-729d-9978-18d79207968d", provider: "codex"), "01a2c2b4")
+    }
+
     func testShortIDUsesTheTailOfOpenCodeIDs() {
         XCTAssertEqual(DisplayNames.shortID("019ee395-2f64-7cc3"), "019ee395")
         XCTAssertEqual(DisplayNames.shortID("a72ce317aff816536"), "a72ce317")

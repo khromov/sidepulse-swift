@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import SidePulseCore
 
-/// Never touches the real ~/.claude, ~/.codex, ~/.config/opencode or ~/Library.
+/// Never touches the real ~/.claude, ~/.codex, ~/.config/opencode, ~/.pi or ~/Library.
 final class HookInstallSandbox {
     let root: URL
     let home: URL
@@ -48,6 +48,55 @@ final class HookInstallSandbox {
         var hashes: [String: String] = [:]
         for event in events { hashes["\(config.path):\(CodexHookInstaller.snakeCase(event)):0:0"] = "sha256:test" }
         try write(CodexTrust.applyTrustedHashes(hashes, to: try read(config)), to: config)
+    }
+
+    func makeAgentBinary(at url: URL, version: String) throws {
+        try write("#!/bin/sh\necho '\(version)'\n", to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+
+    /// Runs `driver` under Bun or Node beside the plugin's copies, and returns the records a fake CLI received, in order.
+    func runPlugin(_ installer: any AgentPluginInstaller.Type, driver: String, config: String, copies: [String] = ["."],
+                   extraCLI: String = "", environment: [String: String] = [:], status: Int32 = 0) throws -> [String] {
+        guard let runtime = Self.javaScriptRuntime() else { throw XCTSkip("neither bun nor node is installed") }
+        let received = root.appendingPathComponent("received.txt")
+        let cli = root.appendingPathComponent("fake cli")
+        try write("#!/bin/sh\n{ printf '%s\\t' \"$*\"; cat; printf '\\n'; } >> '\(received.path)'\n" + extraCLI, to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        for copy in copies {
+            try write(installer.source(cliPath: cli.path), to: root.appendingPathComponent("\(copy)/sidepulse.js"))
+        }
+        try write(config, to: root.appendingPathComponent("driver.json"))
+        try write(driver, to: root.appendingPathComponent("driver.mjs"))
+        try write(#"{"type":"module"}"#, to: root.appendingPathComponent("package.json"))
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: runtime)
+        process.arguments = ["driver.mjs"]
+        process.currentDirectoryURL = root
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let deadline = Date().addingTimeInterval(30)
+        while process.isRunning && Date() < deadline { usleep(20_000) }
+        if process.isRunning { process.terminate() }
+        XCTAssertEqual(process.terminationStatus, status)
+        XCTAssertEqual(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "",
+                       "the plugin never writes to stdout or stderr")
+
+        let lines = ((try? read(received)) ?? "").split(separator: "\n").map(String.init)
+        XCTAssertTrue(lines.allSatisfy { $0.hasPrefix("hook-log --provider \(installer.provider.rawValue)\t") })
+        return lines.map { String($0.drop { $0 != "\t" }.dropFirst()) }
+    }
+
+    static func javaScriptRuntime() -> String? {
+        let dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        for name in ["bun", "node"] {
+            if let found = dirs.map({ "\($0)/\(name)" }).first(where: FileManager.default.isExecutableFile) { return found }
+        }
+        return nil
     }
 
     func cleanup() {

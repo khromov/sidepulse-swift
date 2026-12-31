@@ -4,7 +4,7 @@
   "Name": "SidePulse",
   "Version": "__VERSION__.0",
   "Author": "Stanislav Khromov",
-  "Description": "Shows whether your Claude Code, Codex, OpenCode and Antigravity agents are working, finished or waiting for you, on a Stream Deck key. Installed and updated by SidePulse.app.",
+  "Description": "Shows whether your Claude Code, Codex, OpenCode, Antigravity and Pi agents are working, finished or waiting for you, on a Stream Deck key. Installed and updated by SidePulse.app.",
   "URL": "https://github.com/khromov/sidepulse-swift",
   "SupportURL": "https://github.com/khromov/sidepulse-swift/issues",
   "Icon": "imgs/plugin/icon",

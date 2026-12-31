@@ -99,6 +99,16 @@ public struct SidePulsePaths: Sendable, Equatable {
     public var antigravityConfigDir: URL { home.appendingPathComponent(".gemini/config", isDirectory: true) }
     public var antigravityHooksFile: URL { antigravityConfigDir.appendingPathComponent("hooks.json") }
 
+    /// Honors Pi's own `PI_CODING_AGENT_DIR`, with the same LaunchAgent caveat as `CODEX_HOME`.
+    public var piAgentDir: URL {
+        if let override = environment["PI_CODING_AGENT_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        }
+        return home.appendingPathComponent(".pi/agent", isDirectory: true)
+    }
+    /// Pi loads every `.js` file in `extensions/` without a config entry.
+    public var piExtensionFile: URL { piAgentDir.appendingPathComponent("extensions/sidepulse.js") }
+
     public var streamDeckDir: URL {
         home.appendingPathComponent("Library/Application Support/com.elgato.StreamDeck", isDirectory: true)
     }

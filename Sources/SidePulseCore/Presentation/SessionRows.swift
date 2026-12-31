@@ -102,7 +102,7 @@ public enum SessionRows {
             var title = parts[index].title
             var shownTitle = shown[index].title
             if counts[keys[index], default: 0] > 1, let sessionID = status.sessionID, !sessionID.isEmpty {
-                let suffix = " (\(shortID(sessionID)))"
+                let suffix = " (\(DisplayNames.shortID(sessionID, provider: status.provider)))"
                 title += suffix
                 shownTitle += suffix
             }
@@ -118,7 +118,7 @@ public enum SessionRows {
 
     public static func titleParts(_ status: AgentStatus, project resolved: String?) -> (title: String, project: String?) {
         var project = resolved.flatMap { $0.isEmpty ? nil : $0 }
-        var title = stripShortID(status.displayName, sessionID: status.sessionID)
+        var title = stripShortID(status.displayName, sessionID: status.sessionID, provider: status.provider)
         if let p = project, title.hasPrefix("\(p): ") {
             title = String(title.dropFirst(p.count + 2))
         } else if let separator = title.range(of: ": ") {
@@ -135,10 +135,10 @@ public enum SessionRows {
     }
 
     /// Like Python `strip_session_short_id`, this also strips any id-like ` (…)` suffix, not just this session's.
-    public static func stripShortID(_ displayName: String, sessionID: String?) -> String {
+    public static func stripShortID(_ displayName: String, sessionID: String?, provider: String = "") -> String {
         let text = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let sessionID, !sessionID.isEmpty {
-            let suffix = " (\(shortID(sessionID)))"
+            let suffix = " (\(DisplayNames.shortID(sessionID, provider: provider)))"
             if text.hasSuffix(suffix) {
                 return String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
@@ -193,8 +193,6 @@ public enum SessionRows {
     }
 
     // MARK: Helpers
-
-    static func shortID(_ sessionID: String) -> String { DisplayNames.shortID(sessionID) }
 
     static func collisionKey(provider: String, title: String, project: String?) -> String {
         provider.lowercased() + "\u{0}" + DisplayNames.normalizeForComparison(menuTitle(title: title, project: project))

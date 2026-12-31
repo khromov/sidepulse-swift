@@ -119,10 +119,10 @@ public enum DisplayNames {
 
     // MARK: Names
 
-    /// OpenCode ids are `ses_` plus a slowly changing time prefix, so only their tail
-    /// tells sessions apart.
-    public static func shortID(_ id: String) -> String {
-        guard PyText.startsWith(id, "ses_") else { return PyText.prefix(id, 8) }
+    /// OpenCode ids are `ses_` plus a slowly changing time prefix and Pi's are UUIDv7, which starts with the time, so
+    /// only their tail tells sessions apart. Codex uses UUIDv7 too, but its labels match the Python collector.
+    public static func shortID(_ id: String, provider: String = "") -> String {
+        guard provider == "pi" || PyText.startsWith(id, "ses_") else { return PyText.prefix(id, 8) }
         return String(String.UnicodeScalarView(id.unicodeScalars.suffix(8)))
     }
 
