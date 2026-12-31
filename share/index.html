@@ -95,6 +95,7 @@ ul{list-style:none}
 .v-hours svg{width:26px;height:26px}
 .sun{color:#f2b600}
 .v-logo{display:block;width:136px;height:136px}
+.v-pi{font-size:150px;font-weight:600;line-height:.8}
 .t-wide{grid-column:span 2}
 .v-upgrade{width:100%;padding:22px 28px 26px;border-radius:18px;background:#fff}
 .v-upgrade p{display:flex;align-items:baseline;justify-content:space-between;color:var(--ink-3);font-size:24px}
@@ -122,6 +123,23 @@ const MOON = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.5 14.6A8
 
 // Newest first. Each release keeps its own log and Bento tiles, so older cards still render.
 const RELEASES = [
+	{
+		version: '0.5.0',
+		log: [
+			'Support for the Pi coding agent',
+			'Pi subagents under their session',
+			'Ask when a Pi extension needs you',
+			'No Done for unused sessions',
+			'No rows for Codex’s memory jobs'
+		],
+		also: 'To add Pi, use Settings › Hooks or run “sidepulse install pi”.',
+		tiles: `
+			<div class="t"><div class="viz"><div class="v-pi">π</div></div><p class="cap">Support for the Pi coding agent</p></div>
+			<div class="t"><div class="viz"><div class="v-pills"><span class="yellow">Ask</span><span>until you answer</span></div></div><p class="cap">Ask when a Pi extension needs you</p></div>
+			<div class="t t-wide"><div class="viz"><div class="v-pills"><span>Fix the parser</span><span>› scout</span><span>› reviewer</span></div></div><p class="cap">Pi subagents under their session</p></div>
+			<div class="t"><div class="viz"><div class="v-pills"><span>Open</span><span>Quit</span></div></div><p class="cap">No Done for unused sessions</p></div>
+			<div class="t"><div class="viz"><div class="v-pills"><span>Codex memory</span></div></div><p class="cap">No rows for Codex’s memory jobs</p></div>`
+	},
 	{
 		version: '0.4.0',
 		log: [
